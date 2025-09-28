@@ -1,0 +1,136 @@
+---
+
+# Notes:
+# Sample project C code is not presently written to produce a release artifact.
+# As such, release build options are disabled.
+# This sample, therefore, only demonstrates running a collection of unit tests.
+
+:project:
+  :use_exceptions: FALSE
+  :use_test_preprocessor: TRUE
+  :use_auxiliary_dependencies: TRUE
+  :build_root: _utbuild
+  # :release_build: TRUE
+  :test_file_prefix: test_
+  :which_ceedling: gem
+  :ceedling_version: '?'
+  :default_tasks:
+    - test:all
+    
+#:release_build:
+#  :output: TempSensor.out
+#  :use_assembly: FALSE
+
+:environment: []
+
+:extension:
+  :executable: .out
+
+:paths:
+   # ../ - Utests
+   # ../../ - Cmn
+   # ../../ - App
+  :test:
+    - +:Tests/**
+        #- -:test/support
+  :source:
+    - ../../LiveConfigSaver/**
+    - ../../Utils/Crc32/crc32.h
+  :include:
+   
+    #- ../../../**
+    - ../../**
+    #- ../**
+  :support: 
+    - ../../../Configuration/**
+
+
+
+
+:defines:
+  :common: &common_defines []
+  :test:
+    - *common_defines
+    - TEST
+  :test_preprocess:
+    - *common_defines
+    - TEST
+    - STM32WB55xx
+    
+:tools:
+  :test_compiler:
+    :executable: gcc # Adjust this to your compiler's executable, e.g., arm-none-eabi-gcc for ARM GCC
+    :name: 'GCC'
+    :arguments:
+      - ${1}
+      - -D$: COLLECTION_DEFINES_TEST_AND_VENDOR
+      - -I"$": COLLECTION_PATHS_TEST_SUPPORT_SOURCE_INCLUDE_VENDOR
+      - -O0 # Optimization level, O0 for debugging
+      - -g # Include debugging information
+      - -Wall # Enable all warnings
+      - -c
+      - -o "${2}"
+      - -MMD -MF "${2}.d"
+      - -Wno-int-to-pointer-cast # Your specific flag to suppress warnings
+      - -Wno-pointer-to-int-cast # Suppress warnings for pointer to int casts
+      - -Wno-unused-function # Suppress warnings about unused functions
+      - -Wno-format
+      - -fshort-enums
+      
+# PREPROCESSOR FLAGS
+
+      - -DSTM32WB55xx  # Defining STM32WB55xx as a preprocessor macro
+      - -DUSE_HWTP
+      - -DUSE_FREE_RTOS
+
+:unity:
+  :defines:
+    - UNITY_EXCLUDE_LIMITS_H
+    - UNITY_EXCLUDE_SIZEOF
+    - UNITY_INCLUDE_FLOAT
+    - UNITY_INCLUDE_DOUBLE
+    - UNITY_SUPPORT_TEST_CASES
+    - UNITY_INCLUDE_PRINT_FORMATTED
+
+:cmock:
+  :mock_prefix: mock_
+  :when_no_prototypes: :warn
+  :enforce_strict_ordering: TRUE
+  :verbosity: 4
+  :plugins:
+    - :ignore
+    - :callback
+    - :array
+    - :expect_any_args
+    - :return_thru_ptr
+    - :ignore_arg
+  :treat_as:
+    uint8:    HEX8
+    uint16:   HEX16
+    uint32:   UINT32
+    int8:     INT8
+    bool:     UINT8
+
+
+
+    
+:gcov:
+  :reports:
+    - HtmlDetailed
+  :gcovr:
+    :html_medium_threshold: 75
+    :html_high_threshold: 90
+
+:libraries:
+  :system:
+    - m
+
+:plugins:
+  :load_paths:
+    - "#{Ceedling.load_path}"
+  :enabled:
+#    - stdout_gtestlike_tests_report
+    - stdout_pretty_tests_report
+#    - module_generator
+#    - gcov
+...
