@@ -1,6 +1,7 @@
 import random
 import struct
 import zlib
+from datetime import datetime
 
 
 # Defines
@@ -25,6 +26,8 @@ ASEL_id_dict = {
     'ASEL_ID_8': 22,
     'ASEL_ID_9': 15,
     'ASEL_ID_10': 19,
+    'ASEL_ID_55': 13,
+    'ASEL_ID_77': 0,
 }
 
 
@@ -65,6 +68,7 @@ class FGC_generator:
         self.type_of_instance = type_of_instance
         self.pdl_header = id_dict if type_of_instance == PDL else None
         self.asel_id_dict = id_dict if type_of_instance == ASEL else None
+        self._timestamp_cursor = int(datetime(2020, 1, 1).timestamp())
 
         # --- Allocate raw byte arrays for each sector (all 0xFF) ---
         self.sector_bytes = [bytearray([0xFF] * SECTOR_SIZE) for _ in range(total_num_of_sectors)]
@@ -176,24 +180,41 @@ class FGC_generator:
         def available_bytes():
             return capacity_limit - used_header_bytes() - used_payload_bytes()
 
+        def compute_id_cache(headers):
+            cache = bytearray([0xFF] * ID_CACHE_SIZE)
+            for hdr in headers:
+                raw_id = hdr.get("ID") if isinstance(hdr, dict) else None
+                idx = parse_id_suffix(raw_id)
+                if 0 <= idx < ID_CACHE_SIZE * 8:
+                    byte = idx // 8
+                    bit = idx % 8
+                    cache[byte] &= ~(1 << bit)
+            return bytes(cache)
+
+        def get_random_timestamp():
+            increment = random.randint(1, 10 * 24 * 60 * 60)
+            self._timestamp_cursor += increment
+            return self._timestamp_cursor
+
         written, ts_first, ts_last = 0, None, None
         for ev in events:
             payload = ev["payload"]
             need = ASEL_HEADER_SIZE + len(payload)
             if available_bytes() < need:
                 break
-            hdr = {"ID": ev["ID"], "size": len(payload), "timestamp": 0}
+            timestamp = get_random_timestamp()
+            hdr = {"ID": ev["ID"], "size": len(payload), "timestamp": timestamp}
             sector["headers"].append(hdr)
             sector["payloads"].append(payload)
             written += 1
-            ts_last = 0
+            ts_last = timestamp
             if ts_first is None:
-                ts_first = 0
+                ts_first = timestamp
 
         info = sector["info_dict"]
         info["control"] = 0x00 if leave_opened else 0xFF
         info["instance_type"] = ASEL
-        info["id_cache"] = 0xAABB
+        info["id_cache"] = compute_id_cache(sector["headers"])
         info["sector_index"] = sector_index
         info["num_events"] = len(sector["headers"])
         info["ts_first"] = ts_first
@@ -220,6 +241,11 @@ class FGC_generator:
         def available_bytes():
             return capacity_limit - used_payload_bytes()
 
+        def get_random_timestamp():
+            increment = random.randint(1, 10 * 24 * 60 * 60)
+            self._timestamp_cursor += increment
+            return self._timestamp_cursor
+
         written, ts_first, ts_last = 0, None, None
         ids_in_sector = []
         for ev in events:
@@ -229,9 +255,9 @@ class FGC_generator:
             sector["payloads"].append(payload)
             ids_in_sector.append(ev["ID"])
             written += 1
-            ts_last = 0
+            ts_last = get_random_timestamp()
             if ts_first is None:
-                ts_first = 0
+                ts_first = ts_last
 
         info = sector["info_dict"]
         info["control"] = 0x00 if leave_opened else 0xFF
@@ -393,6 +419,14 @@ class FGC_generator:
             overlapped = True
 
         remaining = max(0, payload_cursor - header_offset)
+        info_dict = self.sector_dict[sector_index].get("info_dict", {})
+        if isinstance(info_dict, dict) and info_dict.get("control") != 0x00:
+            self.update_sector_crc(sector_index)
+        else:
+            # Open sector -> leave CRC as 0xFFFFFFFF
+            self.sector_bytes[sector_index][SECTOR_SIZE - 4:SECTOR_SIZE] = b"\xFF" * 4
+            if isinstance(info_dict, dict):
+                info_dict["crc"] = None
         return remaining, not overlapped
 
     def generate_flat_sector_PDL(self, sector_index):
@@ -437,6 +471,13 @@ class FGC_generator:
         # 3) Validate / compute remaining
         remaining = max(0, footer_base - offset)
         ok = (not overlapped)
+        info_dict = self.sector_dict[sector_index].get("info_dict", {})
+        if isinstance(info_dict, dict) and info_dict.get("control") != 0x00:
+            self.update_sector_crc(sector_index)
+        else:
+            self.sector_bytes[sector_index][SECTOR_SIZE - 4:SECTOR_SIZE] = b"\xFF" * 4
+            if isinstance(info_dict, dict):
+                info_dict["crc"] = None
         return remaining, ok
 
 
@@ -551,50 +592,19 @@ class FGC_generator:
         for sector_index in range(len(self.sector_dict)):
             self.clear_sector(sector_index)
 
+    def build_binary_image(self):
+        """Return a copy of the current sectors concatenated into a bytes image."""
+        return b"".join(bytes(sector) for sector in self.sector_bytes)
 
-# Example usage
-if __name__ == "__main__":
-    total_sectors = 10
-    sectors_to_fill = 12
-
-    # ASEL example
-    generator_asel = FGC_generator(total_sectors, sectors_to_fill, ASEL, ASEL_id_dict)
-    print(generator_asel.display_config())
-    events = generator_asel.generate_events(500)
-    print(f"Number of generated events: {len(events)}")
-    results = generator_asel.fullfill_all(events, leave_last_opened=True)
-    print(f"Fullfill all sectors results (ASEL): {results}\n")
-    flatten_asel = generator_asel.fill_ASEL()
-    print(f"Flatten all sectors results (ASEL): {flatten_asel}\n")
-
-    for sector_idx in range(generator_asel.total_num_of_sectors):
-        info_section = bytes(generator_asel.sector_bytes[sector_idx][-INFO_TOTAL_SIZE:])
-        print_bytes(info_section, prefix=f"ASEL Sector {sector_idx} info: ")
-
-    failed_asel = [idx for idx, (_, ok) in flatten_asel.items() if not ok]
-    if failed_asel:
-        print(f"ASEL fail at sectors: {', '.join(map(str, failed_asel))}\n")
-    else:
-        print("ASEL pass\n")
-
-    # PDL example
-    PDL_header = {"id": "PDL_ID_1", "size": 55}
-    generator_pdl = FGC_generator(total_sectors, sectors_to_fill, PDL, PDL_header)
-    print(generator_pdl.display_config())
-    events = generator_pdl.generate_events(500)  # num_zero_sized_events ignored for PDL
-    print(f"Number of generated events: {len(events)}")
-    results = generator_pdl.fullfill_all(events, leave_last_opened=True)
-    print(f"Fullfill all sectors results (PDL): {results}")
-    flatten_pdl = generator_pdl.fill_PDL()
-
-    for sector_idx in range(generator_pdl.total_num_of_sectors):
-        info_section = bytes(generator_pdl.sector_bytes[sector_idx][-INFO_TOTAL_SIZE:])
-        print_bytes(info_section, prefix=f"PDL Sector {sector_idx} info: ")
-
-    failed_pdl = [idx for idx, (_, ok) in flatten_pdl.items() if not ok]
-    if failed_pdl:
-        print(f"PDL fail at sectors: {', '.join(map(str, failed_pdl))}")
-    else:
-        print("PDL pass")
+    def update_sector_crc(self, sector_index):
+        if sector_index < 0 or sector_index >= self.total_num_of_sectors:
+            raise IndexError("sector_index out of range")
+        sector = self.sector_bytes[sector_index]
+        crc = zlib.crc32(sector[:-4]) & 0xFFFFFFFF
+        struct.pack_into("<I", sector, SECTOR_SIZE - 4, crc)
+        info = self.sector_dict[sector_index].get("info_dict", {})
+        if isinstance(info, dict):
+            info["crc"] = crc
+        return crc
 
 
