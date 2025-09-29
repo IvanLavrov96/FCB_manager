@@ -12,7 +12,7 @@ ASEL = 0
 PDL = 1
 
 # Default ID Dictionary
-id_size_dict = {
+ASEL_id_dict = {
     'ASEL_ID_1': 0,
     'ASEL_ID_2': 128,
     'ASEL_ID_3': 0,
@@ -32,7 +32,6 @@ def generate_random_payload(size):
 
 class FGC_generator:
     def __init__(self, total_num_of_sectors, num_of_sectors_to_fill, type_of_instance, id_dict=None):
-        
         self.total_num_of_sectors = total_num_of_sectors
         self.num_of_sectors_to_fill = num_of_sectors_to_fill
 
@@ -40,51 +39,68 @@ class FGC_generator:
             raise ValueError("type_of_instance must be ASEL (0) or PDL (1)")
 
         self.type_of_instance = type_of_instance
-        self.id_dict = id_dict if id_dict is not None else id_size_dict
-
+        self.pdl_header = id_dict if type_of_instance == PDL else None
+        self.asel_id_dict = id_dict if type_of_instance == ASEL else None
         # Allocate N sector_dicts
         self.sector_dict = []
         for idx in range(self.total_num_of_sectors):
-            sector_dict = {
-                "headers": [],   # list of dicts {"ID": {}, "size": {}, "timestamp": {}}
-                "payloads": [],  # list of data blocks
-                "metadata": {},
-                "info_dict": {
-                    "control": {},
-                    "instance_type": {},
-                    "id_cache": {},
-                    "sector_index": idx,
-                    "num_events": {},
-                    "ts_first": {},
-                    "ts_last": {},
-                    "crc": {},
-                },
+            info_dict = {
+                "control": {},
+                "instance_type": self.type_of_instance,
+                # ASEL uses id_cache; PDL uses id_info
+                "id_cache": {} if self.type_of_instance == ASEL else None,
+                "id_info": {"id": None, "size": None} if self.type_of_instance == PDL else None,
+                "sector_index": idx,
+                "num_events": {},
+                "ts_first": {},
+                "ts_last": {},
+                "crc": {},
             }
 
-            # Example: pre-fill headers list with one empty header dict if you want
-            # sector_dict["headers"].append({"ID": {}, "size": {}, "timestamp": {}})
-
+            sector_dict = {
+                "headers": [],    # unused for PDL
+                "payloads": [],
+                "metadatas": {},
+                "info_dict": info_dict,
+            }
             self.sector_dict.append(sector_dict)
 
     def display_config(self):
         type_str = "ASEL" if self.type_of_instance == ASEL else "PDL"
-        return (
-            f"FGC_generator instance -> Total Sectors: {self.total_num_of_sectors}, \n"
-            f"Sectors to Fill: {self.num_of_sectors_to_fill}, \n"
-            f"Type: {type_str}, \n"
-            f"ID List: {self.id_dict}, \n"
-            f"Allocated Sectors: {len(self.sector_dict)}"
-        )
+        lines = [
+            f"FGC_generator instance -> Total Sectors: {self.total_num_of_sectors}",
+            f"Sectors to Fill: {self.num_of_sectors_to_fill}",
+            f"Type: {type_str}",
+        ]
+        if self.type_of_instance == ASEL:
+            lines.append(f"ID List: {self.asel_id_dict}")
+        else:
+            hdr = self.pdl_header or {}
+            lines.append(f"ID info: id={hdr.get('id')}, size={hdr.get('size')}")
+        lines.append(f"Allocated Sectors: {len(self.sector_dict)}")
+        return "\n".join(lines)
 
     def generate_events(self, num_zero_sized_events):
         total_payload_length = max(self.num_of_sectors_to_fill, self.total_num_of_sectors) * SECTOR_SIZE
         events = []
 
-        # Separate IDs
-        zero_ids    = [i for i, s in self.id_dict.items() if s == 0]
-        nonzero_ids = [i for i, s in self.id_dict.items() if s > 0]
+        # --- PDL path: fixed ID/size from header; ignore num_zero_sized_events ---
+        if self.type_of_instance == PDL:
+            eid = self.pdl_header["id"]
+            size = int(self.pdl_header["size"]) if self.pdl_header else 0
+            accumulated = 0
+            while accumulated <= total_payload_length and size > 0:
+                payload = generate_random_payload(size)
+                events.append({"ID": eid, "payload": payload})
+                accumulated += size
+            print(f"[PDL] Events Target payload length: {total_payload_length}")
+            print(f"[PDL] Events Reached payload length: {accumulated}")
+            return events
 
-        # Add requested zero-sized events
+        # --- ASEL path (original behavior) ---
+        zero_ids    = [i for i, s in self.asel_id_dict.items() if s == 0]
+        nonzero_ids = [i for i, s in self.asel_id_dict.items() if isinstance(s, int) and s > 0]
+
         for _ in range(num_zero_sized_events):
             if not zero_ids:
                 print("Warning: Not enough zero-sized IDs available")
@@ -92,104 +108,113 @@ class FGC_generator:
             zid = random.choice(zero_ids)
             events.append({"ID": zid, "payload": b""})
 
-        # Keep adding payload events until we go *over* the budget
         accumulated = 0
         while accumulated <= total_payload_length and nonzero_ids:
             eid = random.choice(nonzero_ids)
-            size = self.id_dict[eid]
+            size = int(self.asel_id_dict[eid])
             payload = generate_random_payload(size)
             events.append({"ID": eid, "payload": payload})
             accumulated += size
 
-        # Randomize final event order
         random.shuffle(events)
-
         print(f"Events Target payload length: {total_payload_length}")
         print(f"Events Reached payload length: {accumulated}")
         return events
 
+    # ---------- Helpers ----------
 
-    def fullfill_1_sector(self, sector_index, leave_opened, events):
-        # Validate index
+
+    # ---------- Sector Fillers ----------
+    def fullfill_1_sector_ASEL(self, sector_index, leave_opened, events):
         if sector_index < 0 or sector_index >= len(self.sector_dict):
-            print("Invalid sector index")
             return 0
-
         sector = self.sector_dict[sector_index]
+        sector.setdefault("headers", [])
+        sector.setdefault("payloads", [])
+        sector.setdefault("metadatas", {})
+        sector.setdefault("info_dict", {})
 
-        # Ensure the containers exist per your spec
-        if "headers" not in sector or not isinstance(sector["headers"], list):
-            sector["headers"] = []
-        if "payloads" not in sector or not isinstance(sector["payloads"], list):
-            sector["payloads"] = []
-        if "infos" not in sector or not isinstance(sector["infos"], dict):
-            sector["infos"] = {}
-        if "info_dict" not in sector or not isinstance(sector["info_dict"], dict):
-            sector["info_dict"] = {}
-        # If you want to follow earlier spec strictly, use "metadatas"
-        if "metadatas" not in sector or not isinstance(sector["metadatas"], dict):
-            sector["metadatas"] = {}
-
-        # Total data capacity (bytes) available for headers+payloads in a sector
+        # Capacity for headers + payloads (info footer is reserved)
         full_capacity = SECTOR_SIZE - INFO_TOTAL_SIZE
-        # If leave_opened, only allow about half to be filled this time
         capacity_limit = full_capacity if not leave_opened else full_capacity // 2
 
-        # Track space usage: headers + payloads must fit within capacity_limit
         def used_header_bytes():
             return len(sector["headers"]) * ASEL_HEADER_SIZE
 
         def used_payload_bytes():
-            total = 0
-            for p in sector["payloads"]:
-                total += len(p)
-            return total
+            return sum(len(p) for p in sector["payloads"])
 
         def available_bytes():
             return capacity_limit - used_header_bytes() - used_payload_bytes()
 
-        written_events = 0
-        ts_first = None
-        ts_last = None
-
-        for event in events:
-            payload = event["payload"]
-            event_size = len(payload)
-            event_id = event["ID"]
-            timestamp = 0
-
-            required_space = ASEL_HEADER_SIZE + event_size
-            if available_bytes() < required_space:
+        written, ts_first, ts_last = 0, None, None
+        for ev in events:
+            payload = ev["payload"]
+            need = ASEL_HEADER_SIZE + len(payload)
+            if available_bytes() < need:
                 break
-
-            # Work on sector["headers"][written_events][...]
-            sector["headers"].append({"ID": None, "size": None, "timestamp": None})
-            sector["headers"][written_events]["ID"] = event_id
-            sector["headers"][written_events]["size"] = event_size
-            sector["headers"][written_events]["timestamp"] = timestamp
-
+            hdr = {"ID": ev["ID"], "size": len(payload), "timestamp": 0}
+            sector["headers"].append(hdr)
             sector["payloads"].append(payload)
-
-            written_events += 1
-            ts_last = timestamp
+            written += 1
+            ts_last = 0
             if ts_first is None:
-                ts_first = timestamp
+                ts_first = 0
 
-        # Open/close flag
-        sector["infos"]["open"] = bool(leave_opened)
-
-        # Update info_dict
         info = sector["info_dict"]
         info["control"] = 0x00 if leave_opened else 0xFF
-        info["instance_type"] = self.type_of_instance
+        info["instance_type"] = ASEL
         info["id_cache"] = 0xAABB
         info["sector_index"] = sector_index
         info["num_events"] = len(sector["headers"])
         info["ts_first"] = ts_first
         info["ts_last"] = ts_last
+        return written
 
-        return written_events
+    def fullfill_1_sector_PDL(self, sector_index, leave_opened, events):
+        if sector_index < 0 or sector_index >= len(self.sector_dict):
+            return 0
+        sector = self.sector_dict[sector_index]
+        sector.setdefault("headers", [])   # unused in PDL, kept for symmetry
+        sector.setdefault("payloads", [])
+        sector.setdefault("metadatas", {})
+        sector.setdefault("info_dict", {})
 
+        # Capacity for payloads only (no headers in PDL)
+        full_capacity = SECTOR_SIZE - INFO_TOTAL_SIZE
+        capacity_limit = full_capacity if not leave_opened else full_capacity // 2
+
+        def used_payload_bytes():
+            return sum(len(p) for p in sector["payloads"])
+
+        def available_bytes():
+            return capacity_limit - used_payload_bytes()
+
+        written, ts_first, ts_last = 0, None, None
+        ids_in_sector = []
+        for ev in events:
+            payload = ev["payload"]
+            if available_bytes() < len(payload):
+                break
+            sector["payloads"].append(payload)
+            ids_in_sector.append(ev["ID"])
+            written += 1
+            ts_last = 0
+            if ts_first is None:
+                ts_first = 0
+
+        info = sector["info_dict"]
+        info["control"] = 0x00 if leave_opened else 0xFF
+        info["instance_type"] = PDL
+        info["id_info"]["id"] = self.pdl_header["id"]
+        info["id_info"]["size"] = self.pdl_header["size"]
+        info["sector_index"] = sector_index
+        info["num_events"] = len(sector["payloads"])
+        info["ts_first"] = ts_first
+        info["ts_last"] = ts_last
+        return written
+
+    # ---------- Orchestrator ----------
     def fullfill_all(self, events, leave_last_opened=False):
         """
         Fill sectors according to num_of_sectors_to_fill.
@@ -212,6 +237,8 @@ class FGC_generator:
         if total <= 0 or writes_needed <= 0:
             return results
 
+        fill_fn = self.fullfill_1_sector_ASEL if self.type_of_instance == ASEL else self.fullfill_1_sector_PDL
+
         for i in range(writes_needed):
             sector_index = i % total
             is_last_write = (i == writes_needed - 1)
@@ -223,47 +250,35 @@ class FGC_generator:
 
             # Slice remaining events for this sector
             remaining_events = events[event_pointer:]
-            written = self.fullfill_1_sector(sector_index, sector_leave_opened, remaining_events)
-            results[sector_index] = written  # store what ended up in this sector in the final pass
+            written = fill_fn(sector_index, sector_leave_opened, remaining_events)
+            results[sector_index] = written
 
             # Advance pointer
             event_pointer += written
 
-            # Safety check: we expect enough events to fill all requested sectors
-            # (You said it's assumed, but we'll warn loudly if not.)
             if event_pointer >= len(events) and i < writes_needed - 1:
                 print(f"⚠️ Warning: Ran out of events at sector {sector_index}, "
-                    f"but still {writes_needed - i - 1} sector writes left in plan.")
+                      f"but still {writes_needed - i - 1} sector writes left in plan.")
                 break
 
         return results
 
-    
-
+    # ---------- Maintenance ----------
     def clear_sector(self, sector_index):
-        """
-        Clear all data from a given sector and reset it to an empty state.
-
-        Args:
-            sector_index (int): index of the sector to clear
-
-        Returns:
-            bool: True if cleared successfully, False if index invalid
-        """
+        """Clear all data from a given sector and reset it to an empty state."""
         if sector_index < 0 or sector_index >= len(self.sector_dict):
             print("Invalid sector index")
             return False
 
-        # Reset the sector structure
         self.sector_dict[sector_index] = {
             "headers": [],
             "payloads": [],
-            "infos": {},
             "metadatas": {},
             "info_dict": {
                 "control": {},
-                "instance_type": {},
-                "id_cache": {},
+                "instance_type": self.type_of_instance,
+                "id_cache": {} if self.type_of_instance == ASEL else None,
+                "id_info": {"id": None, "size": None} if self.type_of_instance == PDL else None,
                 "sector_index": sector_index,
                 "num_events": {},
                 "ts_first": {},
@@ -272,30 +287,32 @@ class FGC_generator:
             },
         }
         return True
-    
-    def clear_all(self):
-        """
-        Clear all sectors and reset them to empty state.
 
-        Returns:
-            None
-        """
+    def clear_all(self):
         for sector_index in range(len(self.sector_dict)):
             self.clear_sector(sector_index)
+
 
 # Example usage
 if __name__ == "__main__":
     total_sectors = 10
     sectors_to_fill = 12
-    generator_asel = FGC_generator(total_sectors, sectors_to_fill, ASEL, id_size_dict)
-    print(generator_asel.display_config())
-    print("\n")
 
+    # ASEL example
+    generator_asel = FGC_generator(total_sectors, sectors_to_fill, ASEL, ASEL_id_dict)
+    print(generator_asel.display_config())
     events = generator_asel.generate_events(500)
     print(f"Number of generated events: {len(events)}")
-    print("\n")
-
     results = generator_asel.fullfill_all(events, leave_last_opened=True)
-    print(f"Fullfill all sectors results: {results}\n")
+    print(f"Fullfill all sectors results (ASEL): {results}\n")
+
+    # PDL example
+    PDL_header = {"id": "PDL_ID", "size": 55}
+    generator_pdl = FGC_generator(total_sectors, sectors_to_fill, PDL, PDL_header)
+    print(generator_pdl.display_config())
+    events = generator_pdl.generate_events(500)  # num_zero_sized_events ignored for PDL
+    print(f"Number of generated events: {len(events)}")
+    results = generator_pdl.fullfill_all(events, leave_last_opened=True)
+    print(f"Fullfill all sectors results (PDL): {results}")
 
 
