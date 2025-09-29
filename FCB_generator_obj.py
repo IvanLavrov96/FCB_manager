@@ -7,8 +7,7 @@ import zlib
 SECTOR_SIZE = 4096
 ID_CACHE_SIZE = 16
 ASEL_HEADER_SIZE = 7
-INFO_SIZE = 33  # bytes (without ID cache)
-INFO_TOTAL_SIZE = INFO_SIZE + ID_CACHE_SIZE  # 49 bytes
+INFO_TOTAL_SIZE = 33  # bytes in footer (including ID block)
 
 # Instance Types
 ASEL = 0
@@ -31,6 +30,28 @@ ASEL_id_dict = {
 
 def generate_random_payload(size):
     return bytes([random.randint(0, 255) for _ in range(size)])
+
+def print_bytes(data: bytes, prefix: str = ""):
+    hex_str = " ".join(f"{b:02X}" for b in data)
+    print(f"{prefix}{hex_str}")
+
+
+def parse_id_suffix(raw_id):
+    """Extract trailing numeric component from IDs like 'PDL_ID_4'."""
+    if raw_id is None:
+        return 0
+    if isinstance(raw_id, int):
+        return raw_id
+    try:
+        text = str(raw_id).strip()
+    except Exception:
+        return 0
+    if not text:
+        return 0
+    try:
+        return int(text.split('_')[-1])
+    except ValueError:
+        return 0
 
 
 class FGC_generator:
@@ -273,6 +294,19 @@ class FGC_generator:
 
         return results
 
+    def fill_ASEL(self):
+        """Flatten all ASEL sectors and validate layout."""
+        if self.type_of_instance != ASEL:
+            raise ValueError("fill_ASEL is only valid for ASEL type")
+
+        results = {}
+        for sector_index in range(self.total_num_of_sectors):
+            remaining, ok = self.generate_flat_sector_ASEL(sector_index)
+            results[sector_index] = (remaining, ok)
+            if not ok:
+                print(f"⚠️ Overlap detected in ASEL sector {sector_index}")
+        return results
+
     def fill_PDL(self):
         """
         Flatten all PDL sectors into self.sector_bytes using generate_flat_sector_PDL.
@@ -294,6 +328,72 @@ class FGC_generator:
             if not ok:
                 print(f"⚠️ Overlap detected in sector {sector_index}")
         return results
+
+    def generate_flat_sector_ASEL(self, sector_index):
+        """Flatten a single ASEL sector into raw bytes with headers and payloads."""
+        if self.type_of_instance != ASEL:
+            raise ValueError("generate_flat_sector_ASEL is only valid for ASEL type")
+        if sector_index < 0 or sector_index >= self.total_num_of_sectors:
+            print("Invalid sector index")
+            return SECTOR_SIZE, False
+
+        # Erase sector
+        self.sector_bytes[sector_index][:] = b"\xFF" * SECTOR_SIZE
+
+        # Reserve footer
+        if not self.write_info_footer(sector_index):
+            return SECTOR_SIZE, False
+
+        footer_base = SECTOR_SIZE - INFO_TOTAL_SIZE
+        header_offset = 0
+        payload_cursor = footer_base
+        overlapped = False
+
+        sector = self.sector_dict[sector_index]
+        headers = sector.get("headers", [])
+        payloads = sector.get("payloads", [])
+
+        if len(headers) != len(payloads):
+            print(f"⚠️ Header/payload mismatch in sector {sector_index}")
+            overlapped = True
+
+        pair_count = min(len(headers), len(payloads))
+        for idx in range(pair_count):
+            hdr = headers[idx] or {}
+            raw_payload = payloads[idx] or b""
+
+            mod_id = parse_id_suffix(hdr.get("ID")) & 0xFF
+            declared_size = int(hdr.get("size", len(raw_payload)) or 0) & 0xFFFF
+            timestamp = int(hdr.get("timestamp", 0) or 0) & 0xFFFFFFFF
+
+            header_bytes = struct.pack("<BHI", mod_id, declared_size, timestamp)
+
+            if header_offset + ASEL_HEADER_SIZE > payload_cursor:
+                overlapped = True
+                break
+
+            self.sector_bytes[sector_index][header_offset:header_offset + ASEL_HEADER_SIZE] = header_bytes
+            header_offset += ASEL_HEADER_SIZE
+
+            payload_bytes = bytes(raw_payload)
+            if len(payload_bytes) < declared_size:
+                payload_bytes = payload_bytes + b"\xFF" * (declared_size - len(payload_bytes))
+            elif len(payload_bytes) > declared_size:
+                payload_bytes = payload_bytes[:declared_size]
+
+            start = payload_cursor - declared_size
+            if start < header_offset:
+                overlapped = True
+                break
+
+            self.sector_bytes[sector_index][start:payload_cursor] = payload_bytes
+            payload_cursor = start
+
+        if header_offset > payload_cursor:
+            overlapped = True
+
+        remaining = max(0, payload_cursor - header_offset)
+        return remaining, not overlapped
 
     def generate_flat_sector_PDL(self, sector_index):
         """
@@ -346,13 +446,14 @@ class FGC_generator:
         offset SECTOR_SIZE - INFO_TOTAL_SIZE in this exact order/sizes (LE):
         control:        1 byte
         instance_type:  1 byte
-        id_cache/id_info.size: 2 bytes (ASEL: id_cache; PDL: id_info.size)
+        id_cache/id_info:  16 bytes (ASEL: id_cache; PDL: id_info [ID + size + padding])
         sector_index:   1 byte
         num_events:     2 bytes
         ts_first:       4 bytes
         ts_last:        4 bytes
         crc:            4 bytes
-
+        Total:          33 bytes
+        
         Returns:
             bool: True if all INFO_TOTAL_SIZE bytes were written, False otherwise.
         """
@@ -369,13 +470,28 @@ class FGC_generator:
         control        = int(info.get("control", 0xFF)) & 0xFF
         instance_type  = int(info.get("instance_type", self.type_of_instance)) & 0xFF
 
+        id_field = bytearray([0xFF] * ID_CACHE_SIZE)
         if self.type_of_instance == ASEL:
-            id16 = int(info.get("id_cache", 0)) & 0xFFFF
+            id_cache = info.get("id_cache")
+            if isinstance(id_cache, (bytes, bytearray)):
+                length = min(len(id_cache), ID_CACHE_SIZE)
+                id_field[:length] = id_cache[:length]
+            elif isinstance(id_cache, int):
+                id_field[:2] = struct.pack("<H", id_cache & 0xFFFF)
+            elif isinstance(id_cache, str):
+                try:
+                    raw = bytes.fromhex(id_cache)
+                    length = min(len(raw), ID_CACHE_SIZE)
+                    id_field[:length] = raw[:length]
+                except ValueError:
+                    pass
         else:  # PDL
-            id_size = 0
-            if info.get("id_info"):
-                id_size = int(info["id_info"].get("size", 0))
-            id16 = id_size & 0xFFFF
+            id_info = info.get("id_info") or {}
+            pdl_id = parse_id_suffix(id_info.get("id")) & 0xFF
+            pdl_size = int(id_info.get("size", 0) or 0) & 0xFFFF
+            id_field[0] = pdl_id
+            id_field[1:3] = struct.pack("<H", pdl_size)
+        id_field = bytes(id_field)
 
         sector_idx     = int(info.get("sector_index", sector_index)) & 0xFF
         num_events     = int(info.get("num_events", 0)) & 0xFFFF
@@ -387,14 +503,14 @@ class FGC_generator:
         payload = bytearray()
         payload += struct.pack("<B", control)
         payload += struct.pack("<B", instance_type)
-        payload += struct.pack("<H", id16)
+        payload += id_field
         payload += struct.pack("<B", sector_idx)
         payload += struct.pack("<H", num_events)
         payload += struct.pack("<I", ts_first)
         payload += struct.pack("<I", ts_last)
         payload += struct.pack("<I", crc)
 
-        # Ensure we wrote exactly INFO_TOTAL_SIZE
+        # Validate payload size to occupy the reserved footer area exactly
         if len(payload) != INFO_TOTAL_SIZE:
             return False
 
@@ -448,16 +564,37 @@ if __name__ == "__main__":
     print(f"Number of generated events: {len(events)}")
     results = generator_asel.fullfill_all(events, leave_last_opened=True)
     print(f"Fullfill all sectors results (ASEL): {results}\n")
+    flatten_asel = generator_asel.fill_ASEL()
+    print(f"Flatten all sectors results (ASEL): {flatten_asel}\n")
+
+    for sector_idx in range(generator_asel.total_num_of_sectors):
+        info_section = bytes(generator_asel.sector_bytes[sector_idx][-INFO_TOTAL_SIZE:])
+        print_bytes(info_section, prefix=f"ASEL Sector {sector_idx} info: ")
+
+    failed_asel = [idx for idx, (_, ok) in flatten_asel.items() if not ok]
+    if failed_asel:
+        print(f"ASEL fail at sectors: {', '.join(map(str, failed_asel))}\n")
+    else:
+        print("ASEL pass\n")
 
     # PDL example
-    PDL_header = {"id": "PDL_ID", "size": 55}
+    PDL_header = {"id": "PDL_ID_1", "size": 55}
     generator_pdl = FGC_generator(total_sectors, sectors_to_fill, PDL, PDL_header)
     print(generator_pdl.display_config())
     events = generator_pdl.generate_events(500)  # num_zero_sized_events ignored for PDL
     print(f"Number of generated events: {len(events)}")
     results = generator_pdl.fullfill_all(events, leave_last_opened=True)
     print(f"Fullfill all sectors results (PDL): {results}")
-    results = generator_pdl.fill_PDL()
-    print(results)
+    flatten_pdl = generator_pdl.fill_PDL()
+
+    for sector_idx in range(generator_pdl.total_num_of_sectors):
+        info_section = bytes(generator_pdl.sector_bytes[sector_idx][-INFO_TOTAL_SIZE:])
+        print_bytes(info_section, prefix=f"PDL Sector {sector_idx} info: ")
+
+    failed_pdl = [idx for idx, (_, ok) in flatten_pdl.items() if not ok]
+    if failed_pdl:
+        print(f"PDL fail at sectors: {', '.join(map(str, failed_pdl))}")
+    else:
+        print("PDL pass")
 
 
