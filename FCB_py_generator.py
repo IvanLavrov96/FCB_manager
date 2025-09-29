@@ -90,7 +90,7 @@ def generate_random_payload(size):
 
 def write_events_to_sectors(events, id_size_dict, num_of_sectors_to_fill, total_number_of_sectors, base_timestamp):
     """
-    Writes events to sectors, filling each sector completely.
+    Writes events to sectors, filling each sector completely, with overlapping if needed.
 
     Args:
         events (list): List of events to write.
@@ -101,21 +101,23 @@ def write_events_to_sectors(events, id_size_dict, num_of_sectors_to_fill, total_
 
     Returns:
         list: A list of byte arrays, where each byte array represents a filled sector.
-
-    Raises:
-        Exception: If there is not enough data to fill all sectors.
     """
 
-    if num_of_sectors_to_fill > total_number_of_sectors:
-        raise ValueError("num_of_sectors_to_fill cannot be greater than total_number_of_sectors")
+    sectors = [bytearray([0xFF] * SECTOR_SIZE) for _ in range(total_number_of_sectors)]  # Initialize all sectors
 
-    sectors = []
     event_index = 0
     current_sector_num = 0
     current_timestamp = base_timestamp
+    
+    # Calculate the number of iterations needed to fill all sectors
+    iterations = num_of_sectors_to_fill
 
-    while current_sector_num < num_of_sectors_to_fill:
-        sector_data = bytearray([0xFF] * SECTOR_SIZE)
+    for i in range(iterations):
+        sector_index = i % total_number_of_sectors  # Cycle through sectors
+        sector_data = sectors[sector_index]  # Get the current sector
+        
+        # Reset sector data
+        sector_data[:] = [0xFF] * SECTOR_SIZE
         header_offset = 0
         payload_offset = SECTOR_SIZE - INFO_TOTAL_SIZE
         headers = []
@@ -144,10 +146,6 @@ def write_events_to_sectors(events, id_size_dict, num_of_sectors_to_fill, total_
 
             event_index += 1
 
-        # Check if sector is full
-        # If there is leftover space, just continue without raising an exception
-        # This allows sectors to be partially filled if not enough data is available
-
         # Generate sector info
         instance_type = 1
         num_events = len(headers)
@@ -158,7 +156,7 @@ def write_events_to_sectors(events, id_size_dict, num_of_sectors_to_fill, total_
         id_cache = bytes([random.randint(0, 255) for _ in range(ID_CACHE_SIZE)])
 
         info = struct.pack("<BII{}sBHHBI".format(ID_CACHE_SIZE),
-                           instance_type, ts_first, ts_last, id_cache, current_sector_num, num_events, ctrl, 0, crc)
+                           instance_type, ts_first, ts_last, id_cache, sector_index, num_events, ctrl, 0, crc)
 
         sector_data[-INFO_TOTAL_SIZE:] = info
         
@@ -175,12 +173,11 @@ def write_events_to_sectors(events, id_size_dict, num_of_sectors_to_fill, total_
             print(f"Error packing CRC: {e}")
             print(f"Sector Size: {len(sector_data)}, CRC Offset: {SECTOR_SIZE-4}, CRC Value: {crc}")
             raise
-
-        sectors.append(bytes(sector_data))
-        current_sector_num += 1
+        
+        sectors[sector_index] = sector_data # Update the sector in the list
         base_timestamp = current_timestamp # Update base timestamp for the next sector
 
-    return sectors
+    return [bytes(sector) for sector in sectors]  # Convert bytearray sectors to bytes
 
 if __name__ == '__main__':
     # Example Usage
@@ -198,14 +195,10 @@ if __name__ == '__main__':
     }
     
     num_zero_sized_events = 500
-    num_of_sectors_to_fill = 2
+    num_of_sectors_to_fill = 12
     total_number_of_sectors = 10
 
     total_payload_length = SECTOR_SIZE * num_of_sectors_to_fill # Make sure we have enough data
-
-    if(num_of_sectors_to_fill > total_number_of_sectors):
-        total_payload_length += num_of_sectors_to_fill * SECTOR_SIZE
-
 
     base_timestamp = int(time.mktime(datetime.datetime(2020, 1, 1, 0, 0).timetuple()))
 
@@ -214,10 +207,31 @@ if __name__ == '__main__':
     try:
         sectors = write_events_to_sectors(events, id_size_dict, num_of_sectors_to_fill, total_number_of_sectors, base_timestamp)
 
+        print("\nMetadata and Data:")
+        print(f"  Number of sectors to fill: {num_of_sectors_to_fill}")
+        print(f"  Total number of sectors: {total_number_of_sectors}")
+        print(f"  Base timestamp: {datetime.datetime.fromtimestamp(base_timestamp)}")
+        print(f"  Total events generated: {len(events)}")
+
         for i, sector in enumerate(sectors):
-            with open(f"sector_{i}.bin", "wb") as f:
-                f.write(sector)
-            print(f"Sector {i} saved to sector_{i}.bin")
+            info_bytes = sector[-INFO_TOTAL_SIZE:]
+            # Unpack info struct for readable dict
+            # Adjust the struct format string and field extraction as needed for your actual info layout
+            info_struct = struct.unpack("<BII{}sBHHBI".format(ID_CACHE_SIZE), info_bytes)
+            info_dict = {
+                "instance_type": info_struct[0],
+                "ts_first": info_struct[1],
+                "ts_last": info_struct[2],
+                "id_cache": info_struct[3].hex(),
+                "sector_index": info_struct[4],
+                "num_events": info_struct[5],
+                "ctrl": info_struct[6],
+                "reserved": info_struct[7],
+                "crc": info_struct[8],
+            }
+            print(f"\n  Sector {i} info dict:")
+            for k, v in info_dict.items():
+                print(f"    {k}: {v}")
 
     except Exception as e:
         print(f"Error: {e}")
