@@ -1,4 +1,7 @@
 import random
+import struct
+import zlib
+
 
 # Defines
 SECTOR_SIZE = 4096
@@ -41,13 +44,16 @@ class FGC_generator:
         self.type_of_instance = type_of_instance
         self.pdl_header = id_dict if type_of_instance == PDL else None
         self.asel_id_dict = id_dict if type_of_instance == ASEL else None
-        # Allocate N sector_dicts
+
+        # --- Allocate raw byte arrays for each sector (all 0xFF) ---
+        self.sector_bytes = [bytearray([0xFF] * SECTOR_SIZE) for _ in range(total_num_of_sectors)]
+
+        # --- Allocate sector dicts ---
         self.sector_dict = []
         for idx in range(self.total_num_of_sectors):
             info_dict = {
                 "control": {},
                 "instance_type": self.type_of_instance,
-                # ASEL uses id_cache; PDL uses id_info
                 "id_cache": {} if self.type_of_instance == ASEL else None,
                 "id_info": {"id": None, "size": None} if self.type_of_instance == PDL else None,
                 "sector_index": idx,
@@ -56,14 +62,16 @@ class FGC_generator:
                 "ts_last": {},
                 "crc": {},
             }
-
             sector_dict = {
-                "headers": [],    # unused for PDL
+                "headers": [],
                 "payloads": [],
                 "metadatas": {},
                 "info_dict": info_dict,
             }
             self.sector_dict.append(sector_dict)
+
+        # Ensure they all start erased
+        self.clear_all()
 
     def display_config(self):
         type_str = "ASEL" if self.type_of_instance == ASEL else "PDL"
@@ -169,6 +177,7 @@ class FGC_generator:
         info["num_events"] = len(sector["headers"])
         info["ts_first"] = ts_first
         info["ts_last"] = ts_last
+        info["crc"] = 0
         return written
 
     def fullfill_1_sector_PDL(self, sector_index, leave_opened, events):
@@ -212,6 +221,7 @@ class FGC_generator:
         info["num_events"] = len(sector["payloads"])
         info["ts_first"] = ts_first
         info["ts_last"] = ts_last
+        info["crc"] = 0
         return written
 
     # ---------- Orchestrator ----------
@@ -263,13 +273,146 @@ class FGC_generator:
 
         return results
 
+    def fill_PDL(self):
+        """
+        Flatten all PDL sectors into self.sector_bytes using generate_flat_sector_PDL.
+        Calls generate_flat_sector_PDL() for each sector and checks that
+        payloads and footer do not overlap.
+
+        Returns:
+            dict: mapping {sector_index: (remaining_bytes, ok_no_overlap)}
+                where ok_no_overlap is True if the sector was flattened
+                correctly with no overlap, False otherwise.
+        """
+        if self.type_of_instance != PDL:
+            raise ValueError("fill_PDL is only valid for PDL type")
+
+        results = {}
+        for sector_index in range(self.total_num_of_sectors):
+            remaining, ok = self.generate_flat_sector_PDL(sector_index)
+            results[sector_index] = (remaining, ok)
+            if not ok:
+                print(f"⚠️ Overlap detected in sector {sector_index}")
+        return results
+
+    def generate_flat_sector_PDL(self, sector_index):
+        """
+        Flatten a PDL sector into self.sector_bytes[sector_index]:
+        1) Write footer at SECTOR_SIZE - INFO_TOTAL_SIZE
+        2) Write payloads from offset 0, back-to-back
+        3) Validate no overlap with footer
+
+        Returns:
+            (int, bool): (remaining_bytes_before_footer, ok_no_overlap)
+        """
+        if self.type_of_instance != PDL:
+            raise ValueError("generate_flat_sector_PDL is only valid for PDL type")
+        if sector_index < 0 or sector_index >= self.total_num_of_sectors:
+            print("Invalid sector index")
+            return SECTOR_SIZE, False
+
+        # Erase whole sector
+        self.sector_bytes[sector_index][:] = b"\xFF" * SECTOR_SIZE
+
+        # 1) Write footer first
+        footer_ok = self.write_info_footer(sector_index)
+        if not footer_ok:
+            # Footer must occupy exactly INFO_TOTAL_SIZE
+            return SECTOR_SIZE, False
+
+        footer_base = SECTOR_SIZE - INFO_TOTAL_SIZE
+        offset = 0
+        overlapped = False
+
+        # 2) Write payloads sequentially from 0 (no headers in PDL)
+        for payload in self.sector_dict[sector_index]["payloads"]:
+            size = len(payload)
+            # Would this payload overlap the footer?
+            if offset + size > footer_base:
+                overlapped = True
+                break
+            self.sector_bytes[sector_index][offset:offset + size] = payload
+            offset += size
+
+        # 3) Validate / compute remaining
+        remaining = max(0, footer_base - offset)
+        ok = (not overlapped)
+        return remaining, ok
+
+
+    def write_info_footer(self, sector_index):
+        """
+        Serialize info_dict into self.sector_bytes[sector_index] starting at
+        offset SECTOR_SIZE - INFO_TOTAL_SIZE in this exact order/sizes (LE):
+        control:        1 byte
+        instance_type:  1 byte
+        id_cache/id_info.size: 2 bytes (ASEL: id_cache; PDL: id_info.size)
+        sector_index:   1 byte
+        num_events:     2 bytes
+        ts_first:       4 bytes
+        ts_last:        4 bytes
+        crc:            4 bytes
+
+        Returns:
+            bool: True if all INFO_TOTAL_SIZE bytes were written, False otherwise.
+        """
+        if sector_index < 0 or sector_index >= self.total_num_of_sectors:
+            raise IndexError("sector_index out of range")
+
+        buf = self.sector_bytes[sector_index]
+        base = SECTOR_SIZE - INFO_TOTAL_SIZE
+        # Erase footer region first
+        buf[base:SECTOR_SIZE] = b"\xFF" * INFO_TOTAL_SIZE
+
+        info = self.sector_dict[sector_index]["info_dict"]
+
+        control        = int(info.get("control", 0xFF)) & 0xFF
+        instance_type  = int(info.get("instance_type", self.type_of_instance)) & 0xFF
+
+        if self.type_of_instance == ASEL:
+            id16 = int(info.get("id_cache", 0)) & 0xFFFF
+        else:  # PDL
+            id_size = 0
+            if info.get("id_info"):
+                id_size = int(info["id_info"].get("size", 0))
+            id16 = id_size & 0xFFFF
+
+        sector_idx     = int(info.get("sector_index", sector_index)) & 0xFF
+        num_events     = int(info.get("num_events", 0)) & 0xFFFF
+        ts_first       = int(info.get("ts_first", 0) or 0) & 0xFFFFFFFF
+        ts_last        = int(info.get("ts_last", 0) or 0) & 0xFFFFFFFF
+        crc            = int(info.get("crc", 0)) & 0xFFFFFFFF
+
+        # Pack in order (little-endian)
+        payload = bytearray()
+        payload += struct.pack("<B", control)
+        payload += struct.pack("<B", instance_type)
+        payload += struct.pack("<H", id16)
+        payload += struct.pack("<B", sector_idx)
+        payload += struct.pack("<H", num_events)
+        payload += struct.pack("<I", ts_first)
+        payload += struct.pack("<I", ts_last)
+        payload += struct.pack("<I", crc)
+
+        # Ensure we wrote exactly INFO_TOTAL_SIZE
+        if len(payload) != INFO_TOTAL_SIZE:
+            return False
+
+        # Write into footer region
+        buf[base:base + INFO_TOTAL_SIZE] = payload
+        return True
+
+
     # ---------- Maintenance ----------
     def clear_sector(self, sector_index):
-        """Clear all data from a given sector and reset it to an empty state."""
         if sector_index < 0 or sector_index >= len(self.sector_dict):
             print("Invalid sector index")
             return False
 
+        # Reset raw bytes to 0xFF
+        self.sector_bytes[sector_index][:] = [0xFF] * SECTOR_SIZE
+
+        # Reset dict
         self.sector_dict[sector_index] = {
             "headers": [],
             "payloads": [],
@@ -314,5 +457,7 @@ if __name__ == "__main__":
     print(f"Number of generated events: {len(events)}")
     results = generator_pdl.fullfill_all(events, leave_last_opened=True)
     print(f"Fullfill all sectors results (PDL): {results}")
+    results = generator_pdl.fill_PDL()
+    print(results)
 
 
