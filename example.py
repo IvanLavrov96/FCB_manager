@@ -135,6 +135,8 @@ def compare_payloads(reference, parsed, label='PDL'):
         parsed_norm = normalise_value(parsed_val)
         if ref_norm == parsed_norm or (is_effectively_empty(ref_norm) and is_effectively_empty(parsed_norm)):
             return True
+        if (ref_norm is None and parsed_norm == 0xFFFFFFFF) or (parsed_norm is None and ref_norm == 0xFFFFFFFF):
+            return True
         print(f"{label} sector {sector_idx} {context} mismatch: ref={ref_norm!r} parsed={parsed_norm!r}")
         return False
 
@@ -174,8 +176,7 @@ def compare_payloads(reference, parsed, label='PDL'):
     return match
 
 def run_example(**kwargs):
-
-    results_asel = generate_ASEL(10, 4, 50)
+    results_asel = generate_ASEL(10, 12, 50)
     print("\n\n")
     if results_asel["binary"] is not None:
         parser_asel = FCBParser()
@@ -183,51 +184,40 @@ def run_example(**kwargs):
         parser_asel.get_event_list(results_asel['events'])
         parsed_asel = parser_asel.parse_data(results_asel["binary"], instance_type=ASEL)
         print(f"Parsed ASEL sectors: {list(parsed_asel.keys())}")
-        #parser_asel.print_parsed_data()
+        parser_asel.print_parsed_data()
         compare_payloads(results_asel['dict_list'], parsed_asel, label='ASEL')
     else:
         print('ASEL generator did not produce a binary image; skipping parser stage')
 
-    # results_asel2 = generate_ASEL(10, 12, 50)
-    # print("\n\n")
-    # if results_asel["binary"] is not None:
-    #     parser_asel2 = FCBParser()
-    #     parser_asel2.get_reference_dict_list(results_asel2['dict_list'])
-    #     parser_asel2.get_event_list(results_asel2['events'])
-    #     parsed_asel2 = parser_asel2.parse_data(results_asel2["binary"], instance_type=ASEL)
-    #     #print(f"Parsed ASEL sectors: {list(parsed_asel2.keys())}")
-    #     parser_asel2.print_parsed_data()
-    #     compare_payloads(results_asel2['dict_list'], parsed_asel2, label='ASEL')
-    # else:
-    #     print('ASEL generator did not produce a binary image; skipping parser stage')
+    print("\n\n")
+    results_pdl = generate_PDL(10, 13, 0)
+    parser_pdl = FCBParser()
+    parser_pdl.get_reference_dict_list(results_pdl['dict_list'])
+    parser_pdl.get_event_list(results_pdl['events'])
+    if results_pdl["binary"] is not None:
+        parsed_primary = parser_pdl.parse_data(results_pdl["binary"], instance_type=PDL)
+        print(f"Parsed PDL sectors: {list(parsed_primary.keys())}")
+        parser_pdl.print_parsed_data()
+        compare_payloads(results_pdl['dict_list'], parsed_primary, label='PDL')
+    else:
+        print('PDL generator did not produce a binary image; skipping parser stage')
 
-    # print("\n\n")
-    # results_pdl = generate_PDL(10, 13, 0)
-    # parser_pdl = FCBParser()
-    # parser_pdl.get_reference_dict_list(results_pdl['dict_list'])
-    # parser_pdl.get_event_list(results_pdl['events'])
-    # if results_pdl["binary"] is not None:
-    #     parsed_primary = parser_pdl.parse_data(results_pdl["binary"], instance_type=PDL)
-    #     #print(f"Parsed PDL sectors: {list(parsed_primary.keys())}")
-    #     parser_pdl.print_parsed_data()
-    #     compare_payloads(results_pdl['dict_list'], parsed_primary, label='PDL')
-    # else:
-    #     print('PDL generator did not produce a binary image; skipping parser stage')
-
-    # print("\n\n")
-    # results_pdl2 = generate_PDL(10, 258, 0)
-    # parser_pdl_ring = FCBParser()
-    # parser_pdl_ring.get_reference_dict_list(results_pdl2['dict_list'])
-    # parser_pdl_ring.get_event_list(results_pdl2['events'])
-    # if results_pdl2["binary"] is not None:
-    #     parsed_secondary = parser_pdl_ring.parse_data(results_pdl2["binary"], instance_type=PDL)
-    #     #print(f"Parsed PDL sectors: {list(parsed_secondary.keys())}")
-    #     parser_pdl_ring.print_parsed_data()
-    #     compare_payloads(results_pdl2['dict_list'], parsed_secondary, label='PDL (ring)')
-    # else:
-    #     print('PDL ring generator did not produce a binary image; skipping parser stage')
+    print("\n\n")
+    results_pdl2 = generate_PDL(10, 258, 0)
+    parser_pdl_ring = FCBParser()
+    parser_pdl_ring.get_reference_dict_list(results_pdl2['dict_list'])
+    parser_pdl_ring.get_event_list(results_pdl2['events'])
+    if results_pdl2["binary"] is not None:
+        parsed_secondary = parser_pdl_ring.parse_data(results_pdl2["binary"], instance_type=PDL)
+        print(f"Parsed PDL sectors: {list(parsed_secondary.keys())}")
+        parser_pdl_ring.print_parsed_data()
+        compare_payloads(results_pdl2['dict_list'], parsed_secondary, label='PDL (ring)')
+    else:
+        print('PDL ring generator did not produce a binary image; skipping parser stage')
 
     #return {"ASEL": results_asel, "PDL": results_pdl}
+
+
 
 
 

@@ -507,7 +507,7 @@ class FCBParser:
 
             header_entries.append(
                 {
-                    "ID": module_id,
+                    "ID": str(module_id),
                     "size": declared_size,
                     "timestamp": timestamp,
                 }
@@ -533,15 +533,15 @@ class FCBParser:
             )
 
         payload_entries: List[bytes] = [b"" for _ in range(parsed_events)]
-        payload_floor = parsed_events * ASEL_HEADER_SIZE
-        cursor = payload_capacity
         payload_bytes_total = 0
+        payload_cursor = payload_capacity
 
-        for idx in range(parsed_events - 1, -1, -1):
+        for idx in range(parsed_events):
             declared_size = max(int(header_entries[idx].get("size", 0)), 0)
-            start = cursor - declared_size
+            start = payload_cursor - declared_size
+            header_offset = (idx + 1) * ASEL_HEADER_SIZE
 
-            if start < payload_floor:
+            if start < header_offset:
                 self._record_sector_finding(
                     sector_index,
                     ParserFinding(
@@ -550,11 +550,11 @@ class FCBParser:
                         {
                             "event_index": idx,
                             "declared_size": declared_size,
-                            "payload_floor": payload_floor,
+                            "header_offset": header_offset,
                         },
                     ),
                 )
-                start = max(payload_floor, start)
+                start = max(header_offset, start)
 
             if start < 0:
                 self._record_sector_finding(
@@ -567,7 +567,7 @@ class FCBParser:
                 )
                 start = 0
 
-            chunk = sector[start:cursor]
+            chunk = sector[start:payload_cursor]
             actual_len = len(chunk)
             if actual_len < declared_size:
                 self._record_sector_finding(
@@ -584,9 +584,9 @@ class FCBParser:
                 )
             payload_entries[idx] = bytes(chunk)
             payload_bytes_total += actual_len
-            cursor = start
+            payload_cursor = start
 
-        gap_region = sector[payload_floor:cursor]
+        gap_region = sector[(parsed_events * ASEL_HEADER_SIZE):payload_cursor]
         if any(b != 0xFF for b in gap_region):
             self._record_sector_finding(
                 sector_index,
@@ -603,7 +603,7 @@ class FCBParser:
         meta["parsed_events"] = parsed_events
         meta["header_bytes"] = parsed_events * ASEL_HEADER_SIZE
         meta["payload_bytes"] = payload_bytes_total
-        meta["payload_cursor"] = cursor
+        meta["payload_cursor"] = payload_cursor
         meta["payload_gap_bytes"] = len(gap_region)
 
 

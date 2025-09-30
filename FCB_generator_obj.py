@@ -17,18 +17,18 @@ PDL = 1
 
 # Default ID Dictionary
 ASEL_id_dict = {
-    'ASEL_ID_1': 0,
-    'ASEL_ID_2': 128,
-    'ASEL_ID_3': 0,
-    'ASEL_ID_4': 0,
-    'ASEL_ID_5': 32,
-    'ASEL_ID_6': 64,
-    'ASEL_ID_7': 0,
-    'ASEL_ID_8': 22,
-    'ASEL_ID_9': 15,
-    'ASEL_ID_10': 19,
-    'ASEL_ID_55': 13,
-    'ASEL_ID_77': 0,
+    1: 0,
+    2: 128,
+    3: 0,
+    4: 0,
+    5: 32,
+    6: 64,
+    7: 0,
+    8: 22,
+    9: 15,
+    10: 19,
+    11: 13,
+    12: 0,
 }
 
 
@@ -121,19 +121,20 @@ class FGC_generator:
 
         # --- PDL path: fixed ID/size from header; ignore num_zero_sized_events ---
         if self.type_of_instance == PDL:
-            eid = self.pdl_header["id"]
+            raw_id = self.pdl_header["id"] if self.pdl_header else 0
+            eid = str(parse_id_suffix(raw_id)) if self.pdl_header else '0'
             size = int(self.pdl_header["size"]) if self.pdl_header else 0
             accumulated = 0
             while accumulated <= total_payload_length and size > 0:
                 payload = generate_random_payload(size)
-                events.append({"ID": eid, "payload": payload})
+                events.append({"ID": eid, "size": str(size), "payload": payload})
                 accumulated += size
             print(f"[PDL] Events Target payload length: {total_payload_length}")
             print(f"[PDL] Events Reached payload length: {accumulated}")
             return events
 
-        # --- ASEL path (original behavior) ---
-        zero_ids    = [i for i, s in self.asel_id_dict.items() if s == 0]
+        # --- ASEL path ---
+        zero_ids = [i for i, s in self.asel_id_dict.items() if s == 0]
         nonzero_ids = [i for i, s in self.asel_id_dict.items() if isinstance(s, int) and s > 0]
 
         for _ in range(num_zero_sized_events):
@@ -141,20 +142,21 @@ class FGC_generator:
                 print("Warning: Not enough zero-sized IDs available")
                 break
             zid = random.choice(zero_ids)
-            events.append({"ID": zid, "payload": b""})
+            events.append({"ID": str(zid), "size": '0', "payload": b''})
 
         accumulated = 0
         while accumulated <= total_payload_length and nonzero_ids:
             eid = random.choice(nonzero_ids)
             size = int(self.asel_id_dict[eid])
             payload = generate_random_payload(size)
-            events.append({"ID": eid, "payload": payload})
+            events.append({"ID": str(eid), "size": str(size), "payload": payload})
             accumulated += size
 
         random.shuffle(events)
         print(f"Events Target payload length: {total_payload_length}")
         print(f"Events Reached payload length: {accumulated}")
         return events
+
 
     # ---------- Helpers ----------
 
@@ -164,20 +166,20 @@ class FGC_generator:
         if sector_index < 0 or sector_index >= len(self.sector_dict):
             return 0
         sector = self.sector_dict[sector_index]
-        sector.setdefault("headers", [])
-        sector.setdefault("payloads", [])
-        sector.setdefault("metadatas", {})
-        sector.setdefault("info_dict", {})
+        sector.setdefault('headers', [])
+        sector.setdefault('payloads', [])
+        sector.setdefault('metadatas', {})
+        sector.setdefault('info_dict', {})
 
         # Capacity for headers + payloads (info footer is reserved)
         full_capacity = SECTOR_SIZE - INFO_TOTAL_SIZE
         capacity_limit = full_capacity if not leave_opened else full_capacity // 2
 
         def used_header_bytes():
-            return len(sector["headers"]) * ASEL_HEADER_SIZE
+            return len(sector['headers']) * ASEL_HEADER_SIZE
 
         def used_payload_bytes():
-            return sum(len(p) for p in sector["payloads"])
+            return sum(len(p) for p in sector['payloads'])
 
         def available_bytes():
             return capacity_limit - used_header_bytes() - used_payload_bytes()
@@ -185,7 +187,7 @@ class FGC_generator:
         def compute_id_cache(headers):
             cache = bytearray([0xFF] * ID_CACHE_SIZE)
             for hdr in headers:
-                raw_id = hdr.get("ID") if isinstance(hdr, dict) else None
+                raw_id = hdr.get('ID') if isinstance(hdr, dict) else None
                 idx = parse_id_suffix(raw_id)
                 if 0 <= idx < ID_CACHE_SIZE * 8:
                     byte = idx // 8
@@ -195,87 +197,108 @@ class FGC_generator:
 
         def get_random_timestamp():
             increment = random.randint(1, 10 * 24 * 60 * 60)
-            self._timestamp_cursor += increment
+            self._timestamp_cursor = (self._timestamp_cursor + increment) & 0xFFFFFFFF
             return self._timestamp_cursor
 
         written, ts_first, ts_last = 0, None, None
         for ev in events:
-            payload = ev["payload"]
-            need = ASEL_HEADER_SIZE + len(payload)
+            payload = ev.get('payload', b'')
+            if not isinstance(payload, (bytes, bytearray)):
+                payload = bytes(payload)
+            declared_size = int(ev.get('size', len(payload)) or 0)
+            if len(payload) > declared_size:
+                payload = payload[:declared_size]
+            elif len(payload) < declared_size:
+                payload = payload + b'\xFF' * (declared_size - len(payload))
+
+            need = ASEL_HEADER_SIZE + declared_size
             if available_bytes() < need:
                 break
+
             timestamp = get_random_timestamp()
-            hdr = {"ID": ev["ID"], "size": len(payload), "timestamp": timestamp}
-            sector["headers"].append(hdr)
-            sector["payloads"].append(payload)
+            hdr = {
+                'ID': str(ev.get('ID')),
+                'size': declared_size,
+                'timestamp': timestamp,
+            }
+            sector['headers'].append(hdr)
+            sector['payloads'].append(payload)
             written += 1
             ts_last = timestamp
             if ts_first is None:
                 ts_first = timestamp
 
-        info = sector["info_dict"]
-        info["magic"] = MAGIC_NUM
-        info["control"] = 0x00 if leave_opened else 0xFF
-        info["instance_type"] = ASEL
-        info["id_cache"] = compute_id_cache(sector["headers"])
-        info["sector_index"] = conc_sector_index
-        info["num_events"] = len(sector["headers"])
-        info["ts_first"] = ts_first
-        info["ts_last"] = ts_last
-        info["crc"] = 0
+        info = sector['info_dict']
+        info['magic'] = MAGIC_NUM
+        info['control'] = 0x00 if leave_opened else 0xFF
+        info['instance_type'] = ASEL
+        info['id_cache'] = compute_id_cache(sector['headers'])
+        info['sector_index'] = conc_sector_index
+        info['num_events'] = len(sector['headers'])
+        info['ts_first'] = ts_first
+        info['ts_last'] = ts_last
+        info['crc'] = 0
         return written
 
-    def fullfill_1_sector_PDL(self, sector_index,conc_sector_index, leave_opened, events):
+
+    def fullfill_1_sector_PDL(self, sector_index, conc_sector_index, leave_opened, events):
         if sector_index < 0 or sector_index >= len(self.sector_dict):
             return 0
         sector = self.sector_dict[sector_index]
-        sector.setdefault("headers", [])   # unused in PDL, kept for symmetry
-        sector.setdefault("payloads", [])
-        sector.setdefault("metadatas", {})
-        sector.setdefault("info_dict", {})
+        sector.setdefault('headers', [])   # unused in PDL, kept for symmetry
+        sector.setdefault('payloads', [])
+        sector.setdefault('metadatas', {})
+        sector.setdefault('info_dict', {})
 
         # Capacity for payloads only (no headers in PDL)
         full_capacity = SECTOR_SIZE - INFO_TOTAL_SIZE
         capacity_limit = full_capacity if not leave_opened else full_capacity // 2
 
         def used_payload_bytes():
-            return sum(len(p) for p in sector["payloads"])
+            return sum(len(p) for p in sector['payloads'])
 
         def available_bytes():
             return capacity_limit - used_payload_bytes()
 
         def get_random_timestamp():
             increment = random.randint(1, 10 * 24 * 60 * 60)
-            self._timestamp_cursor += increment
+            self._timestamp_cursor = (self._timestamp_cursor + increment) & 0xFFFFFFFF
             return self._timestamp_cursor
 
         written, ts_first, ts_last = 0, None, None
         ids_in_sector = []
         for ev in events:
-            payload = ev["payload"]
-            if available_bytes() < len(payload):
+            payload = ev.get('payload', b'')
+            if not isinstance(payload, (bytes, bytearray)):
+                payload = bytes(payload)
+            declared_size = int(ev.get('size', len(payload)) or 0)
+            if available_bytes() < declared_size:
                 break
-            sector["payloads"].append(payload)
-            ids_in_sector.append(ev["ID"])
+            if len(payload) > declared_size:
+                payload = payload[:declared_size]
+            elif len(payload) < declared_size:
+                payload = payload + b'\xFF' * (declared_size - len(payload))
+            sector['payloads'].append(payload)
+            ids_in_sector.append(str(ev.get('ID')))
             written += 1
             ts_last = get_random_timestamp()
             if ts_first is None:
                 ts_first = ts_last
 
-        info = sector["info_dict"]
-        info["magic"] = MAGIC_NUM
-        info["control"] = 0x00 if leave_opened else 0xFF
-        info["instance_type"] = PDL
-        info["id_info"]["id"] = self.pdl_header["id"]
-        info["id_info"]["size"] = self.pdl_header["size"]
-        info["sector_index"] = conc_sector_index
-        info["num_events"] = len(sector["payloads"])
-        info["ts_first"] = ts_first
-        info["ts_last"] = ts_last
-        info["crc"] = 0
+        info = sector['info_dict']
+        info['magic'] = MAGIC_NUM
+        info['control'] = 0x00 if leave_opened else 0xFF
+        info['instance_type'] = PDL
+        info['id_info']['id'] = parse_id_suffix(self.pdl_header['id']) if self.pdl_header else 0
+        info['id_info']['size'] = int(self.pdl_header['size']) if self.pdl_header else 0
+        info['sector_index'] = conc_sector_index
+        info['num_events'] = len(sector['payloads'])
+        info['ts_first'] = ts_first
+        info['ts_last'] = ts_last
+        info['crc'] = 0
         return written
 
-    # ---------- Orchestrator ----------
+
     def fullfill_all(self, events, leave_last_opened=False):
         """
         Fill sectors according to num_of_sectors_to_fill.
@@ -418,6 +441,7 @@ class FGC_generator:
                 break
 
             self.sector_bytes[sector_index][start:payload_cursor] = payload_bytes
+            payloads[idx] = payload_bytes
             payload_cursor = start
 
         if header_offset > payload_cursor:
@@ -464,13 +488,15 @@ class FGC_generator:
         overlapped = False
 
         # 2) Write payloads sequentially from 0 (no headers in PDL)
-        for payload in self.sector_dict[sector_index]["payloads"]:
-            size = len(payload)
+        for idx, payload in enumerate(self.sector_dict[sector_index]["payloads"]):
+            payload_bytes = bytes(payload)
+            size = len(payload_bytes)
             # Would this payload overlap the footer?
             if offset + size > footer_base:
                 overlapped = True
                 break
-            self.sector_bytes[sector_index][offset:offset + size] = payload
+            self.sector_bytes[sector_index][offset:offset + size] = payload_bytes
+            self.sector_dict[sector_index]["payloads"][idx] = payload_bytes
             offset += size
 
         # 3) Validate / compute remaining
