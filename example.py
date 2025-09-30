@@ -32,7 +32,7 @@ def generate_ASEL(total_sectors=10, sectors_to_fill=12, num_zero_sized_events=50
     }
 
 
-def generate_PDL(total_sectors=10, sectors_to_fill=4, num_zero_sized_events=500):
+def generate_PDL(total_sectors=10, sectors_to_fill=13, num_zero_sized_events=500):
     # PDL example
     pdl_header = {"id": "PDL_ID_1", "size": 55}
     generator_pdl = FGC_generator(total_sectors, sectors_to_fill, PDL, pdl_header)
@@ -69,21 +69,15 @@ def generate_PDL(total_sectors=10, sectors_to_fill=4, num_zero_sized_events=500)
 def run_example(**kwargs):
     #results_asel = generate_ASEL(**kwargs)
     results_pdl = generate_PDL(**kwargs)
-
+    print("\n\n")
     parser = FCBParser()
     parser.get_reference_dict_list(results_pdl["dict_list"])
     parser.get_event_list(results_pdl["events"])
 
     binary = results_pdl["binary"]
-    if binary is not None:
-        try:
-            parsed = parser.parse_data(binary, instance_type=PDL)
-            print(f"Parsed PDL sectors: {list(parsed.keys())}")
-            parser.print_parsed_data()
-        except NotImplementedError:
-            print("PDL parser implementation pending")
-    else:
-        print("Skipping parser: no binary produced due to earlier failures")
+    parsed = parser.parse_data(binary, instance_type=PDL)
+    print(f"Parsed PDL sectors: {list(parsed.keys())}")
+    parser.print_parsed_data()
         
 
     #return {"ASEL": results_asel, "PDL": results_pdl}

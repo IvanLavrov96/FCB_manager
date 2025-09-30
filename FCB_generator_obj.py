@@ -8,7 +8,8 @@ from datetime import datetime
 SECTOR_SIZE = 4096
 ID_CACHE_SIZE = 16
 ASEL_HEADER_SIZE = 7
-INFO_TOTAL_SIZE = 33  # bytes in footer (including ID block)
+INFO_TOTAL_SIZE = 35  # bytes in footer (including ID block)
+MAGIC_NUM = 0xAABB
 
 # Instance Types
 ASEL = 0
@@ -77,6 +78,7 @@ class FGC_generator:
         self.sector_dict = []
         for idx in range(self.total_num_of_sectors):
             info_dict = {
+                "magic": {},
                 "control": {},
                 "instance_type": self.type_of_instance,
                 "id_cache": {} if self.type_of_instance == ASEL else None,
@@ -212,6 +214,7 @@ class FGC_generator:
                 ts_first = timestamp
 
         info = sector["info_dict"]
+        info["magic"] = MAGIC_NUM
         info["control"] = 0x00 if leave_opened else 0xFF
         info["instance_type"] = ASEL
         info["id_cache"] = compute_id_cache(sector["headers"])
@@ -222,7 +225,7 @@ class FGC_generator:
         info["crc"] = 0
         return written
 
-    def fullfill_1_sector_PDL(self, sector_index, leave_opened, events):
+    def fullfill_1_sector_PDL(self, sector_index,conc_sector_index, leave_opened, events):
         if sector_index < 0 or sector_index >= len(self.sector_dict):
             return 0
         sector = self.sector_dict[sector_index]
@@ -260,11 +263,12 @@ class FGC_generator:
                 ts_first = ts_last
 
         info = sector["info_dict"]
+        info["magic"] = MAGIC_NUM
         info["control"] = 0x00 if leave_opened else 0xFF
         info["instance_type"] = PDL
         info["id_info"]["id"] = self.pdl_header["id"]
         info["id_info"]["size"] = self.pdl_header["size"]
-        info["sector_index"] = sector_index
+        info["sector_index"] = conc_sector_index
         info["num_events"] = len(sector["payloads"])
         info["ts_first"] = ts_first
         info["ts_last"] = ts_last
@@ -298,6 +302,7 @@ class FGC_generator:
 
         for i in range(writes_needed):
             sector_index = i % total
+            index_to_write = i % 0xFF
             is_last_write = (i == writes_needed - 1)
             sector_leave_opened = bool(leave_last_opened and is_last_write)
 
@@ -307,7 +312,7 @@ class FGC_generator:
 
             # Slice remaining events for this sector
             remaining_events = events[event_pointer:]
-            written = fill_fn(sector_index, sector_leave_opened, remaining_events)
+            written = fill_fn(sector_index,index_to_write, sector_leave_opened, remaining_events)
             results[sector_index] = written
 
             # Advance pointer
@@ -326,7 +331,7 @@ class FGC_generator:
             raise ValueError("fill_ASEL is only valid for ASEL type")
 
         results = {}
-        for sector_index in range(self.total_num_of_sectors):
+        for sector_index in range(min(self.total_num_of_sectors,self.num_of_sectors_to_fill)):
             remaining, ok = self.generate_flat_sector_ASEL(sector_index)
             results[sector_index] = (remaining, ok)
             if not ok:
@@ -348,7 +353,7 @@ class FGC_generator:
             raise ValueError("fill_PDL is only valid for PDL type")
 
         results = {}
-        for sector_index in range(self.total_num_of_sectors):
+        for sector_index in range(min(self.total_num_of_sectors,self.num_of_sectors_to_fill)):
             remaining, ok = self.generate_flat_sector_PDL(sector_index)
             results[sector_index] = (remaining, ok)
             if not ok:
@@ -485,6 +490,7 @@ class FGC_generator:
         """
         Serialize info_dict into self.sector_bytes[sector_index] starting at
         offset SECTOR_SIZE - INFO_TOTAL_SIZE in this exact order/sizes (LE):
+        magic devider:  2 byte
         control:        1 byte
         instance_type:  1 byte
         id_cache/id_info:  16 bytes (ASEL: id_cache; PDL: id_info [ID + size + padding])
@@ -493,7 +499,7 @@ class FGC_generator:
         ts_first:       4 bytes
         ts_last:        4 bytes
         crc:            4 bytes
-        Total:          33 bytes
+        Total:          35 bytes
         
         Returns:
             bool: True if all INFO_TOTAL_SIZE bytes were written, False otherwise.
@@ -508,6 +514,7 @@ class FGC_generator:
 
         info = self.sector_dict[sector_index]["info_dict"]
 
+        magic          = int(info.get("magic", 0)) & 0xFFFF
         control        = int(info.get("control", 0xFF)) & 0xFF
         instance_type  = int(info.get("instance_type", self.type_of_instance)) & 0xFF
 
@@ -542,6 +549,7 @@ class FGC_generator:
 
         # Pack in order (little-endian)
         payload = bytearray()
+        payload += struct.pack("<H", magic)
         payload += struct.pack("<B", control)
         payload += struct.pack("<B", instance_type)
         payload += id_field

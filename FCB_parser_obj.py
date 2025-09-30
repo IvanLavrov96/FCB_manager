@@ -18,7 +18,7 @@ import zlib
 # Shared constants (kept aligned with generator definitions)
 SECTOR_SIZE = 4096
 ID_CACHE_SIZE = 16
-INFO_TOTAL_SIZE = 34
+INFO_TOTAL_SIZE = 35
 ASEL_HEADER_SIZE = 7
 
 # Instance types
@@ -31,6 +31,8 @@ class ParserErrorCode(enum.Enum):
 
     OK = 0
     SECTOR_SIZE_MISMATCH = enum.auto()
+    STRUTURE_EMPTY_SECTOR_MISSMATCH= enum.auto()
+    STRUCTURE_SECTOR_INDEX_MISSMATCH= enum.auto()
     INFO_REGION_OVERFLOW = enum.auto()
     INFO_REGION_UNDERSIZED = enum.auto()
     INFO_CHECKSUM_INVALID = enum.auto()
@@ -71,14 +73,38 @@ class FCBParser:
         self._reference_dict_list: Optional[List[Dict[str, object]]] = None
         self._reference_events: Optional[List[Dict[str, object]]] = None
         self._sectors: List[bytes] = []
-        self._num_sectors: int = 0
+        self._total_num_sectors: int = 0
         self._num_active_sectors: int = 0
         self._parsed_sectors: List[Dict[str, object]] = []
         self.findings: List[ParserFinding] = []
-        self._empty_sectors: List[bool] = []
         self.first_sector: Optional[int] = None
         self.last_sector: Optional[int] = None
-        self._physical_empty_flags: List[bool] = []
+
+
+    
+    def check_empty_sectors(self) -> None:
+
+        res = True
+
+        def footer_is_empty(sector: bytes) -> bool:
+            return sector.endswith(b'\xFF' * INFO_TOTAL_SIZE)
+
+        for idx, sector in enumerate(self._sectors):
+            if footer_is_empty(sector):
+                # Found first empty sector
+                for j in range(idx + 1, self._total_num_sectors):
+                    if not footer_is_empty(self._sectors[j]):
+                        res = False
+                        self.findings[j].append(
+                            ParserFinding(
+                                ParserErrorCode.STRUTURE_EMPTY_SECTOR_MISSMATCH,
+                                "Found a sector that is not empty after an empty sector"
+                            )
+                        )
+                return idx, res  # return first empty index - 1
+
+            # If we never hit an empty footer → all are active
+        return self._total_num_sectors, res
 
     # ------------------------------------------------------------------
     # Primary parsing entrypoints (implementation intentionally deferred)
@@ -112,7 +138,7 @@ class FCBParser:
         instance_hint: Optional[int] = None,
     ) -> None:
         """Extract and validate the info/footer block for a sector."""
-
+    
         findings = self.findings
 
         # Basic size checks
@@ -139,20 +165,26 @@ class FCBParser:
         footer = sector[-INFO_TOTAL_SIZE:]
 
         # Parse fixed layout
-        control = footer[0]
-        instance_type_raw = footer[1]
-        id_block = footer[2 : 2 + ID_CACHE_SIZE]
-        idx_offset = 2 + ID_CACHE_SIZE
-        sector_idx = struct.unpack_from("<H", footer, idx_offset)[0]
-        num_events = struct.unpack_from("<H", footer, idx_offset + 2)[0]
-        ts_first = struct.unpack_from("<I", footer, idx_offset + 4)[0]
-        ts_last = struct.unpack_from("<I", footer, idx_offset + 8)[0]
-        crc = struct.unpack_from("<I", footer, idx_offset + 12)[0]
+        
+       
+        
+        idx_offset = 4 + ID_CACHE_SIZE
+
+        magic_devider = struct.unpack_from("<H", footer, 0)[0] # 0,1
+        control = footer[2]
+        instance_type_raw = footer[3]
+        id_block = footer[4 : 4 + ID_CACHE_SIZE]
+        sector_idx = footer[idx_offset]
+        num_events = struct.unpack_from("<H", footer, idx_offset + 1)[0]
+        ts_first = struct.unpack_from("<I", footer, idx_offset + 1 + 2)[0]
+        ts_last = struct.unpack_from("<I", footer, idx_offset + 1 + 2 + 4)[0]
+        crc = struct.unpack_from("<I", footer, idx_offset  + 1 + 2 + 4 + 4)[0]
 
         instance_type = instance_type_raw
         if instance_type not in (ASEL, PDL) and instance_hint in (ASEL, PDL):
             instance_type = instance_hint
 
+        info_dict["magic"] = magic_devider
         info_dict["control"] = control
         info_dict["instance_type"] = instance_type
         info_dict["sector_index"] = sector_idx
@@ -170,7 +202,7 @@ class FCBParser:
             pdl_size = struct.unpack_from("<H", id_block, 1)[0]
             info_dict["id_cache"] = None
             info_dict["id_info"] = {"id": pdl_id, "size": pdl_size}
-            reserved = id_block[3:]
+            reserved = id_block[4:]
             if any(b != 0xFF for b in reserved):
                 findings.append(
                     ParserFinding(
@@ -226,14 +258,15 @@ class FCBParser:
                         {"expected": crc, "computed": computed_crc},
                     )
                 )
-        elif control == 0x00 and crc not in (0xFFFFFFFF, 0):
-            findings.append(
-                ParserFinding(
-                    ParserErrorCode.RESERVED_FIELD_NON_FF,
-                    "Open sector should have erased CRC field",
-                    {"value": crc},
+        elif control == 0x00:
+            if(crc not in (0xFFFFFFFF, 0)):
+                findings.append(
+                    ParserFinding(
+                        ParserErrorCode.RESERVED_FIELD_NON_FF,
+                        "Open sector should have erased CRC field",
+                        {"value": crc},
+                    )
                 )
-            )
         else:
             findings.append(
                 ParserFinding(
@@ -252,6 +285,8 @@ class FCBParser:
         """Parse an ASEL sector (header + payload interleaving)."""
 
         raise NotImplementedError
+
+
 
     def parse_data(
         self,
@@ -282,38 +317,16 @@ class FCBParser:
                 sectors.append(bytes(sector))
 
         self._sectors = sectors
-
-        physical_empty_flags = [all(byte == 0xFF for byte in sector) for sector in sectors]
-        self._physical_empty_flags = physical_empty_flags
-
-        first_empty = None
-        for idx, is_empty in enumerate(physical_empty_flags):
-            if is_empty:
-                first_empty = idx
-                break
-
-        if first_empty is not None:
-            for tail_idx in range(first_empty, len(physical_empty_flags)):
-                if not physical_empty_flags[tail_idx]:
-                    self.findings.append(
-                        ParserFinding(
-                            ParserErrorCode.EMPTY_SECTOR_SEQUENCE_ERROR,
-                            "Encountered data after an empty sector",
-                            {"first_empty_physical": first_empty, "unexpected_non_empty": tail_idx},
-                        )
-                    )
-                    break
-            self._num_active_sectors = first_empty
-        else:
-            self._num_active_sectors = len(sectors)
-
-        self._num_sectors = len(sectors)
+        self._total_num_sectors = len(sectors)
 
         parsed_map: Dict[int, Dict[str, object]] = {}
         self._parsed_sectors = []
-        empty_flags: List[bool] = []
+        self.findings = [[] for _ in range(self._total_num_sectors)]
 
-        for idx, sector_bytes in enumerate(sectors):
+        self._num_active_sectors, res = self.check_empty_sectors()
+
+        for idx, sector_bytes in enumerate(sectors[:self._num_active_sectors]):
+
             sector_dict = self._create_sector_shell(idx, instance_type)
             info_dict = sector_dict["info_dict"]
 
@@ -321,69 +334,53 @@ class FCBParser:
 
             parsed_map[idx] = sector_dict
             self._parsed_sectors.append(sector_dict)
-            is_empty = all(byte == 0xFF for byte in sector_bytes)
-            sector_dict["metadatas"]["is_empty"] = is_empty
-            empty_flags.append(is_empty)
+       
+        self.first_sector, self.last_sector = self._find_first_last_sector()
 
-        self._update_empty_layout(empty_flags)
 
         return parsed_map
 
-    def _update_empty_layout(self, empty_flags: Sequence[bool]) -> None:
-        """Derive first/last sector indices and validate empty tail layout."""
+    def _find_first_last_sector(self) -> tuple[int, int]:
+        """Derive first/last sector indices, validate empty tail layout,
+        and ensure sector indices form a contiguous sequence."""
 
-        self._empty_sectors = list(empty_flags)
-        self.first_sector = None
-        self.last_sector = None
 
-        indexed = [
-            (idx, sector["info_dict"].get("sector_index"))
-            for idx, sector in enumerate(self._parsed_sectors)
-            if isinstance(sector["info_dict"].get("sector_index"), int)
+        # Collect all sector indices
+        indices = [
+            sector["info_dict"].get("sector_index", 0)
+            for sector in self._parsed_sectors
         ]
 
-        if not indexed:
-            return
+        if not indices:
+            self.first_sector = self.last_sector = None
+            return None, None
 
-        if not any(empty_flags):
-            pos_last, _ = max(indexed, key=lambda item: item[1])
-            self.last_sector = pos_last
-            self.first_sector = (
-                (pos_last + 1) % self._num_sectors if self._num_sectors else None
-            )
-            return
+        # Find maximum sector index
+        max_idx = max(indices)
 
-        try:
-            first_empty = empty_flags.index(True)
-        except ValueError:
-            first_empty = None
-
-        if first_empty is None:
-            pos_last, _ = max(indexed, key=lambda item: item[1])
-            self.last_sector = pos_last
-            self.first_sector = (
-                (pos_last + 1) % self._num_sectors if self._num_sectors else None
-            )
-            return
-
-        mismatched = next(
-            (i for i, flag in enumerate(empty_flags[first_empty:], start=first_empty) if not flag),
-            None,
+        # First/last logic
+        self.last_sector = (max_idx) % self._total_num_sectors
+        if max_idx < self._total_num_sectors -1:
+            self.first_sector = 0
+        else:
+            self.first_sector = (max_idx) % self._total_num_sectors + 1
+        # --- Contiguity check ---
+        sorted_idx = sorted(indices)
+        contiguous = all(
+            b - a == 1 for a, b in zip(sorted_idx, sorted_idx[1:])
         )
-        if mismatched is not None:
+        if not contiguous:
+            # Handle however you want: raise, log, or collect a finding
             self.findings.append(
                 ParserFinding(
-                    ParserErrorCode.EMPTY_SECTOR_SEQUENCE_ERROR,
-                    "Empty sector encountered before non-empty sector",
-                    {"first_empty": first_empty, "unexpected_non_empty": mismatched},
+                    ParserErrorCode.STRUCTURE_SECTOR_INDEX_MISSMATCH,
+                    f"Non-contiguous sector indices found: {sorted_idx}"
                 )
             )
 
-        self.first_sector = 0
-        self.last_sector = (
-            first_empty - 1 if first_empty > 0 else (self._num_sectors - 1 if self._num_sectors else None)
-        )
+        return self.first_sector, self.last_sector
 
+    
     def print_parsed_data(self) -> None:
         """Pretty-print parsed info dictionaries for all sectors."""
 
@@ -391,7 +388,7 @@ class FCBParser:
             print("No parsed sectors available. Did you run parse_data()?")
             return
 
-        print(f"Total sectors: {self._num_sectors}")
+        print(f"Total sectors: {self._total_num_sectors}")
         print(f"First sector index: {self.first_sector}")
         print(f"Last sector index: {self.last_sector}\n")
 
