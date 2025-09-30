@@ -238,7 +238,7 @@ class FCBParser:
 
         # Validate sector index alignment
         reported_idx = info_dict.get("sector_index")
-        if reported_idx is not None and reported_idx != sector_index:
+        if reported_idx is not None and (reported_idx % self._total_num_sectors) != sector_index:
             findings.append(
                 ParserFinding(
                     ParserErrorCode.INFO_REGION_OVERFLOW,
@@ -325,7 +325,14 @@ class FCBParser:
 
         self._num_active_sectors, res = self.check_empty_sectors()
 
-        for idx, sector_bytes in enumerate(sectors[:self._num_active_sectors]):
+        if(res):
+            sectors = sectors[:self._num_active_sectors]
+        else:
+            raise ValueError(
+                        f"Error with sector parsing - some sectors are not cleaned"
+                    )
+        
+        for idx, sector_bytes in enumerate(sectors):
 
             sector_dict = self._create_sector_shell(idx, instance_type)
             info_dict = sector_dict["info_dict"]
@@ -392,6 +399,30 @@ class FCBParser:
         print(f"First sector index: {self.first_sector}")
         print(f"Last sector index: {self.last_sector}\n")
 
+        per_sector_findings: Dict[int, List[ParserFinding]] = {}
+        global_findings: List[ParserFinding] = []
+        misc_findings: List[str] = []
+
+        for idx, bucket in enumerate(self.findings):
+            if isinstance(bucket, ParserFinding):
+                global_findings.append(bucket)
+                continue
+            if isinstance(bucket, (list, tuple)):
+                normalized = [f for f in bucket if isinstance(f, ParserFinding)]
+                if normalized:
+                    per_sector_findings[idx] = normalized
+            elif bucket:
+                misc_findings.append(f"index {idx}: {bucket!r}")
+
+        def format_detail(detail: Optional[Dict[str, object]]) -> str:
+            if not detail:
+                return ""
+            if isinstance(detail, dict):
+                parts = [f"{key}={value}" for key, value in detail.items()]
+            else:
+                parts = [str(detail)]
+            return " (" + ", ".join(parts) + ")"
+
         for idx, sector in enumerate(self._parsed_sectors):
             info = sector.get("info_dict", {})
             print(f"Sector {idx}:")
@@ -410,7 +441,26 @@ class FCBParser:
             meta = sector.get("metadatas", {})
             if meta:
                 print(f"  metadata: {meta}")
+            sector_findings = per_sector_findings.get(idx, [])
+            if sector_findings:
+                print("  Findings:")
+                for f_idx, finding in enumerate(sector_findings, 1):
+                    print(f"    [{f_idx}] {finding.code.name}: {finding.message}{format_detail(finding.detail)}")
+            else:
+                print("  Findings: none")
             print()
+
+        if global_findings or misc_findings:
+            print("Global findings:")
+            for g_idx, finding in enumerate(global_findings, 1):
+                print(f"  [{g_idx}] {finding.code.name}: {finding.message}{format_detail(finding.detail)}")
+            offset = len(global_findings)
+            for extra_idx, payload in enumerate(misc_findings, 1):
+                print(f"  [{offset + extra_idx}] {payload}")
+        else:
+            print("Global findings: none")
+        print()
+
 
 # ------------------------------------------------------------------
 # Reference data helpers (for validation against generator output)
