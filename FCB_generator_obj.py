@@ -160,7 +160,7 @@ class FGC_generator:
 
 
     # ---------- Sector Fillers ----------
-    def fullfill_1_sector_ASEL(self, sector_index, leave_opened, events):
+    def fullfill_1_sector_ASEL(self, sector_index, conc_sector_index, leave_opened, events):
         if sector_index < 0 or sector_index >= len(self.sector_dict):
             return 0
         sector = self.sector_dict[sector_index]
@@ -218,7 +218,7 @@ class FGC_generator:
         info["control"] = 0x00 if leave_opened else 0xFF
         info["instance_type"] = ASEL
         info["id_cache"] = compute_id_cache(sector["headers"])
-        info["sector_index"] = sector_index
+        info["sector_index"] = conc_sector_index
         info["num_events"] = len(sector["headers"])
         info["ts_first"] = ts_first
         info["ts_last"] = ts_last
@@ -302,7 +302,7 @@ class FGC_generator:
 
         for i in range(writes_needed):
             sector_index = i % total
-            index_to_write = i % 0xFF
+            index_to_write = i & 0xFF
             is_last_write = (i == writes_needed - 1)
             sector_leave_opened = bool(leave_last_opened and is_last_write)
 

@@ -106,6 +106,19 @@ class FCBParser:
             # If we never hit an empty footer → all are active
         return self._total_num_sectors, res
 
+    def _record_sector_finding(self, sector_index: int, finding: ParserFinding) -> None:
+        """Append a finding to the sector-specific bucket, falling back to global list."""
+
+        target: Optional[Sequence[ParserFinding]]
+        try:
+            target = self.findings[sector_index]
+        except (IndexError, TypeError):
+            target = None
+        if isinstance(target, list):
+            target.append(finding)
+        else:
+            self.findings.append(finding)
+
     # ------------------------------------------------------------------
     # Primary parsing entrypoints (implementation intentionally deferred)
     # ------------------------------------------------------------------
@@ -237,15 +250,6 @@ class FCBParser:
             )
 
         # Validate sector index alignment
-        reported_idx = info_dict.get("sector_index")
-        if reported_idx is not None and (reported_idx % self._total_num_sectors) != sector_index:
-            findings.append(
-                ParserFinding(
-                    ParserErrorCode.INFO_REGION_OVERFLOW,
-                    "Footer reports mismatched sector index",
-                    {"expected": sector_index, "reported": reported_idx},
-                )
-            )
 
         # Validate CRC for closed sectors if we have full data length
         if control == 0xFF and actual_len >= 4:
@@ -276,15 +280,332 @@ class FCBParser:
                 )
             )
 
-    def parse_sector_pdl(self, sector: bytes, sector_index: int) -> Dict[str, object]:
+
+    def _parse_sector(
+        self,
+        sector: bytes,
+        sector_index: int,
+        sector_dict: Dict[str, object],
+        instance_hint: Optional[int],
+    ) -> None:
+        info_dict = sector_dict.get("info_dict", {}) or {}
+        inferred_type = info_dict.get("instance_type")
+        effective_type = inferred_type if inferred_type in (ASEL, PDL) else instance_hint
+
+        if effective_type == PDL:
+            self.parse_sector_pdl(sector, sector_index, sector_dict)
+        elif effective_type == ASEL:
+            self.parse_sector_asel(sector, sector_index, sector_dict)
+        else:
+            self._record_sector_finding(
+                sector_index,
+                ParserFinding(
+                    ParserErrorCode.INFO_INSTANCE_MISMATCH,
+                    "Unable to determine sector instance type for payload parsing",
+                    {"inferred": inferred_type, "hint": instance_hint},
+                ),
+            )
+
+
+    def parse_sector_pdl(
+        self,
+        sector: bytes,
+        sector_index: int,
+        sector_dict: Dict[str, object],
+    ) -> None:
         """Parse a PDL sector (payload-only layout)."""
 
-        raise NotImplementedError
+        info = sector_dict.get("info_dict", {}) or {}
+        payload_list: List[bytes] = []
+        sector_dict["payloads"] = payload_list
+        meta = sector_dict.setdefault("metadatas", {})
 
-    def parse_sector_asel(self, sector: bytes, sector_index: int) -> Dict[str, object]:
+        payload_capacity = self.sector_size - INFO_TOTAL_SIZE
+        payload_region = sector[:payload_capacity]
+
+        num_events = int(info.get("num_events") or 0)
+        id_info = info.get("id_info") or {}
+        payload_size = int(id_info.get("size") or 0)
+
+        control = info.get("control")
+
+        if num_events <= 0 or payload_size <= 0:
+            if num_events > 0 and payload_size <= 0:
+                self._record_sector_finding(
+                    sector_index,
+                    ParserFinding(
+                        ParserErrorCode.PDL_PAYLOAD_UNDERFLOW,
+                        "Invalid PDL payload size",
+                        {"payload_size": payload_size, "num_events": num_events},
+                    ),
+                )
+            elif num_events == 0 and any(b != 0xFF for b in payload_region):
+                self._record_sector_finding(
+                    sector_index,
+                    ParserFinding(
+                        ParserErrorCode.EMPTY_SECTOR_UNEXPECTED_DATA,
+                        "Non-blank data in PDL payload region with zero events",
+                        {"non_ff_bytes": sum(1 for b in payload_region if b != 0xFF)},
+                    ),
+                )
+            meta["parsed_events"] = 0
+            meta["event_size"] = payload_size
+            return
+
+        max_events_possible = payload_capacity // payload_size
+        parsed_events = min(num_events, max_events_possible)
+
+        if parsed_events < num_events:
+            self._record_sector_finding(
+                sector_index,
+                ParserFinding(
+                    ParserErrorCode.PDL_PAYLOAD_UNDERFLOW,
+                    "Sector does not contain all declared PDL payloads",
+                    {
+                        "declared_events": num_events,
+                        "available_events": parsed_events,
+                        "payload_size": payload_size,
+                    },
+                ),
+            )
+
+        offset = 0
+        for _ in range(parsed_events):
+            end = offset + payload_size
+            chunk = bytes(payload_region[offset:end])
+            payload_list.append(chunk)
+            offset = end
+
+        trailing = payload_region[offset:]
+        if any(b != 0xFF for b in trailing):
+            self._record_sector_finding(
+                sector_index,
+                ParserFinding(
+                    ParserErrorCode.PDL_PAYLOAD_OVERFLOW,
+                    "Unexpected data beyond declared PDL payloads",
+                    {"trailing_bytes": len(trailing)},
+                ),
+            )
+
+        meta["parsed_events"] = parsed_events
+        meta["event_size"] = payload_size
+        meta["padding_bytes"] = len(trailing)
+
+
+    
+    def parse_sector_asel(
+        self,
+        sector: bytes,
+        sector_index: int,
+        sector_dict: Dict[str, object],
+    ) -> None:
         """Parse an ASEL sector (header + payload interleaving)."""
 
-        raise NotImplementedError
+        info = sector_dict.get("info_dict", {}) or {}
+        meta = sector_dict.setdefault("metadatas", {})
+
+        payload_capacity = self.sector_size - INFO_TOTAL_SIZE
+        num_events = int(info.get("num_events") or 0)
+
+        if num_events <= 0:
+            active_region = sector[:payload_capacity]
+            if any(b != 0xFF for b in active_region):
+                self._record_sector_finding(
+                    sector_index,
+                    ParserFinding(
+                        ParserErrorCode.EMPTY_SECTOR_UNEXPECTED_DATA,
+                        "Unexpected data found in empty ASEL sector",
+                        {"non_ff_bytes": sum(1 for b in active_region if b != 0xFF)},
+                    ),
+                )
+            sector_dict["headers"] = []
+            sector_dict["payloads"] = []
+            meta["parsed_events"] = 0
+            meta["header_bytes"] = 0
+            meta["payload_bytes"] = 0
+            return
+
+        max_events = payload_capacity // ASEL_HEADER_SIZE if ASEL_HEADER_SIZE else 0
+        event_count = min(num_events, max_events)
+
+        if event_count == 0:
+            self._record_sector_finding(
+                sector_index,
+                ParserFinding(
+                    ParserErrorCode.HEADER_PAYLOAD_OVERLAP,
+                    "ASEL headers overlap payload region",
+                    {"declared_events": num_events},
+                ),
+            )
+            sector_dict["headers"] = []
+            sector_dict["payloads"] = []
+            meta["parsed_events"] = 0
+            meta["header_bytes"] = 0
+            meta["payload_bytes"] = 0
+            return
+
+        if num_events > max_events:
+            self._record_sector_finding(
+                sector_index,
+                ParserFinding(
+                    ParserErrorCode.INFO_NUM_EVENTS_MISMATCH,
+                    "Declared events exceed header capacity",
+                    {"declared": num_events, "max": max_events},
+                ),
+            )
+
+        header_entries: List[Dict[str, int]] = []
+        header_limit = event_count * ASEL_HEADER_SIZE
+
+        for idx in range(event_count):
+            start = idx * ASEL_HEADER_SIZE
+            end = start + ASEL_HEADER_SIZE
+            header_bytes = sector[start:end]
+            if len(header_bytes) < ASEL_HEADER_SIZE:
+                self._record_sector_finding(
+                    sector_index,
+                    ParserFinding(
+                        ParserErrorCode.HEADER_ALIGNMENT_ERROR,
+                        "Incomplete ASEL header encountered",
+                        {"header_index": idx},
+                    ),
+                )
+                break
+            if header_bytes == bytes([0xFF]) * ASEL_HEADER_SIZE:
+                self._record_sector_finding(
+                    sector_index,
+                    ParserFinding(
+                        ParserErrorCode.EMPTY_SECTOR_UNEXPECTED_DATA,
+                        "Erased header encountered before declared count",
+                        {"header_index": idx},
+                    ),
+                )
+                break
+
+            module_id, declared_size, timestamp = struct.unpack("<BHI", header_bytes)
+
+            if module_id >= ID_CACHE_SIZE * 8:
+                self._record_sector_finding(
+                    sector_index,
+                    ParserFinding(
+                        ParserErrorCode.HEADER_ID_OUT_OF_RANGE,
+                        "ASEL header ID outside cache range",
+                        {"header_index": idx, "module_id": module_id},
+                    ),
+                )
+
+            if declared_size > payload_capacity:
+                self._record_sector_finding(
+                    sector_index,
+                    ParserFinding(
+                        ParserErrorCode.HEADER_SIZE_INVALID,
+                        "ASEL payload size exceeds sector capacity",
+                        {"header_index": idx, "declared_size": declared_size},
+                    ),
+                )
+                declared_size = payload_capacity
+
+            header_entries.append(
+                {
+                    "ID": module_id,
+                    "size": declared_size,
+                    "timestamp": timestamp,
+                }
+            )
+
+        parsed_events = len(header_entries)
+        if parsed_events == 0:
+            sector_dict["headers"] = []
+            sector_dict["payloads"] = []
+            meta["parsed_events"] = 0
+            meta["header_bytes"] = 0
+            meta["payload_bytes"] = 0
+            return
+
+        if parsed_events != num_events:
+            self._record_sector_finding(
+                sector_index,
+                ParserFinding(
+                    ParserErrorCode.INFO_NUM_EVENTS_MISMATCH,
+                    "Parsed header count differs from footer",
+                    {"declared": num_events, "parsed": parsed_events},
+                ),
+            )
+
+        payload_entries: List[bytes] = [b"" for _ in range(parsed_events)]
+        payload_floor = parsed_events * ASEL_HEADER_SIZE
+        cursor = payload_capacity
+        payload_bytes_total = 0
+
+        for idx in range(parsed_events - 1, -1, -1):
+            declared_size = max(int(header_entries[idx].get("size", 0)), 0)
+            start = cursor - declared_size
+
+            if start < payload_floor:
+                self._record_sector_finding(
+                    sector_index,
+                    ParserFinding(
+                        ParserErrorCode.PAYLOAD_OVERLAP,
+                        "ASEL payload overlaps header region",
+                        {
+                            "event_index": idx,
+                            "declared_size": declared_size,
+                            "payload_floor": payload_floor,
+                        },
+                    ),
+                )
+                start = max(payload_floor, start)
+
+            if start < 0:
+                self._record_sector_finding(
+                    sector_index,
+                    ParserFinding(
+                        ParserErrorCode.PAYLOAD_OUT_OF_RANGE,
+                        "ASEL payload start underflows sector",
+                        {"event_index": idx},
+                    ),
+                )
+                start = 0
+
+            chunk = sector[start:cursor]
+            actual_len = len(chunk)
+            if actual_len < declared_size:
+                self._record_sector_finding(
+                    sector_index,
+                    ParserFinding(
+                        ParserErrorCode.PAYLOAD_OUT_OF_RANGE,
+                        "ASEL payload truncated",
+                        {
+                            "event_index": idx,
+                            "declared_size": declared_size,
+                            "actual_len": actual_len,
+                        },
+                    ),
+                )
+            payload_entries[idx] = bytes(chunk)
+            payload_bytes_total += actual_len
+            cursor = start
+
+        gap_region = sector[payload_floor:cursor]
+        if any(b != 0xFF for b in gap_region):
+            self._record_sector_finding(
+                sector_index,
+                ParserFinding(
+                    ParserErrorCode.PAYLOAD_GAP_CORRUPTED,
+                    "ASEL gap region contains data",
+                    {"gap_bytes": len(gap_region)},
+                ),
+            )
+
+        sector_dict["headers"] = header_entries
+        sector_dict["payloads"] = payload_entries
+
+        meta["parsed_events"] = parsed_events
+        meta["header_bytes"] = parsed_events * ASEL_HEADER_SIZE
+        meta["payload_bytes"] = payload_bytes_total
+        meta["payload_cursor"] = cursor
+        meta["payload_gap_bytes"] = len(gap_region)
+
 
 
 
@@ -338,56 +659,120 @@ class FCBParser:
             info_dict = sector_dict["info_dict"]
 
             self.parse_info(sector_bytes, idx, info_dict, instance_hint=instance_type)
+            self._parse_sector(sector_bytes, idx, sector_dict, instance_type)
 
             parsed_map[idx] = sector_dict
             self._parsed_sectors.append(sector_dict)
        
         self.first_sector, self.last_sector = self._find_first_last_sector()
-
+        if self.first_sector is None or self.last_sector is None:
+            raise ValueError("Unable to resolve first/last sector indices")
 
         return parsed_map
 
-    def _find_first_last_sector(self) -> tuple[int, int]:
-        """Derive first/last sector indices, validate empty tail layout,
-        and ensure sector indices form a contiguous sequence."""
+    def _find_first_last_sector(self) -> tuple[int, int] | tuple[None, None]:
+        """Find first and last written sector indices with 8-bit wrap-around.
+        Rules:
+        - If not all sectors are written (active < total): must start at 0,
+            and increase by +1 without wrap; first=0, last=last value.
+        - If all sectors are written (active == total): allow one wrap; split
+            at the first non(+1) step; last = value before break, first = value at break.
+        - Index is 8-bit and may overflow (0..255).
+        - Also checks that order is not broken (no more than one break in full ring).
+        """
+        def record(code, msg, detail=None):
+            self.findings.append(ParserFinding(code, msg, detail))
 
-
-        # Collect all sector indices
-        indices = [
-            sector["info_dict"].get("sector_index", 0)
-            for sector in self._parsed_sectors
+        # Collect indices in physical order (force 8-bit)
+        vals = [
+            s.get("info_dict", {}).get("sector_index") & 0xFF
+            for s in getattr(self, "_parsed_sectors", [])
+            if isinstance(s.get("info_dict", {}).get("sector_index"), int)
         ]
 
-        if not indices:
-            self.first_sector = self.last_sector = None
+        if not vals:
+            record(ParserErrorCode.EMPTY_SECTOR_SEQUENCE_ERROR, "No sector indices parsed")
             return None, None
 
-        # Find maximum sector index
-        max_idx = max(indices)
+        total = self._total_num_sectors
+        active = self._num_active_sectors
 
-        # First/last logic
-        self.last_sector = (max_idx) % self._total_num_sectors
-        if max_idx < self._total_num_sectors -1:
-            self.first_sector = 0
-        else:
-            self.first_sector = (max_idx) % self._total_num_sectors + 1
-        # --- Contiguity check ---
-        sorted_idx = sorted(indices)
-        contiguous = all(
-            b - a == 1 for a, b in zip(sorted_idx, sorted_idx[1:])
-        )
-        if not contiguous:
-            # Handle however you want: raise, log, or collect a finding
-            self.findings.append(
-                ParserFinding(
+        # Helper: step delta modulo 256
+        def step(a: int, b: int) -> int:
+            return (b - a) & 0xFF
+
+        # ---------- PARTIAL (not all sectors used) ----------
+        if active < total:
+            # Must start at 0
+            if vals[0] != 0:
+                record(
                     ParserErrorCode.STRUCTURE_SECTOR_INDEX_MISSMATCH,
-                    f"Non-contiguous sector indices found: {sorted_idx}"
+                    "Partial run must start at 0",
+                    {"first_seen": vals[0]}
                 )
-            )
+                return None, None
 
-        return self.first_sector, self.last_sector
+            # Must be strictly +1 without wrap (order check)
+            for i in range(1, len(vals)):
+                d = step(vals[i - 1], vals[i])
+                if d != 1:
+                    record(
+                        ParserErrorCode.STRUCTURE_SECTOR_INDEX_MISSMATCH,
+                        "Partial run must be strictly +1 without wrap",
+                        {"break_at": i, "prev": vals[i - 1], "curr": vals[i], "delta": d}
+                    )
+                    return None, None
 
-    
+            first, last = 0, vals[-1]
+            self.first_sector, self.last_sector = first, last
+            return first, last
+
+        # ---------- FULL (all sectors used → one wrap allowed) ----------
+        if active == total:
+            break_at = None
+            # find the first non(+1) step
+            for i in range(1, len(vals)):
+                if step(vals[i - 1], vals[i]) != 1:
+                    break_at = i
+                    break
+
+            if break_at is None:
+                # fully contiguous (maybe the wrap happens from last→first)
+                first, last = vals[0], vals[-1]
+                self.first_sector, self.last_sector = first, last
+                return first, last
+
+            # verify there are no further breaks after the first one
+            for j in range(break_at + 1, len(vals)):
+                if step(vals[j - 1], vals[j]) != 1:
+                    record(
+                        ParserErrorCode.STRUCTURE_SECTOR_INDEX_MISSMATCH,
+                        "Full ring has more than one break (order corrupted)",
+                        {
+                            "first_break_at": break_at,
+                            "second_break_at": j,
+                            "prev": vals[j - 1],
+                            "curr": vals[j],
+                            "delta": step(vals[j - 1], vals[j]),
+                        },
+                    )
+                    return None, None
+
+            # split at the first break: ... last | first ...
+            last = vals[break_at - 1]
+            first = vals[break_at]
+            self.first_sector, self.last_sector = first, last
+            return first, last
+
+        # ---------- inconsistent state ----------
+        record(
+            ParserErrorCode.UNKNOWN_ERROR,
+            "Inconsistent sector counts",
+            {"active": active, "total": total}
+        )
+        return None, None
+
+
     def print_parsed_data(self) -> None:
         """Pretty-print parsed info dictionaries for all sectors."""
 
