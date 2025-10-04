@@ -87,36 +87,36 @@ int parse_asel_events_from_file(const char* path,
     return 0;
 }
 
-int send_asel_events(const ASEL_Event* events, size_t count, int stop_on_error)
-{
-    if (!events && count) return -1;
+// int send_asel_events(const ASEL_Event* events, size_t count, int stop_on_error)
+// {
+//     if (!events && count) return -1;
 
-    size_t sent = 0;
-    for (size_t i = 0; i < count; ++i) {
-        const uint8_t id   = events[i].id;
-        const uint32_t len = (uint32_t)events[i].size; // widen to API type
-        uint8_t* data      = events[i].payload;        // may be NULL when len==0
+//     size_t sent = 0;
+//     for (size_t i = 0; i < count; ++i) {
+//         const uint8_t id   = events[i].id;
+//         const uint32_t len = (uint32_t)events[i].size; // widen to API type
+//         uint8_t* data      = events[i].payload;        // may be NULL when len==0
 
-        int rc = _write_event(id, data, len);
-        if (rc != 0) {
-            if (stop_on_error) return rc;  // propagate first error
-        } else {
-            sent++;
-        }
-    }
-    // If we didn't stop on error, return how many were sent
-    return stop_on_error ? 0 : (int)sent;
-}
+//         int rc = _write_event(id, data, len);
+//         if (rc != 0) {
+//             if (stop_on_error) return rc;  // propagate first error
+//         } else {
+//             sent++;
+//         }
+//     }
+//     // If we didn't stop on error, return how many were sent
+//     return stop_on_error ? 0 : (int)sent;
+// }
 
-void load_events_to_ram()
-{
-    int rc = parse_asel_events_from_file("events_to_upload.bin", &events, &count);
-    if (rc != 0) {
-        ASSERT_FAIL();
-    }
-      rc = send_asel_events(events, count, /*stop_on_error=*/1);
+// void load_events_to_ram()
+// {
+//     int rc = parse_asel_events_from_file("events_to_upload.bin", &events, &count);
+//     if (rc != 0) {
+//         ASSERT_FAIL();
+//     }
+//       rc = send_asel_events(events, count, /*stop_on_error=*/1);
 
-}
+// }
 
 static uint8_t  *g_mem        = NULL;  // contiguous fake flash
 static uint8_t **g_sector     = NULL;  // sector pointers

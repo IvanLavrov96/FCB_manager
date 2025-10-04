@@ -45,12 +45,13 @@ typedef enum
 {
     FCB_ASEL_EVENT_CURRENT_SENSE = 0,
     FCB_ASEL_EVENT_HUMIDITY,
-    FCB_ASEL_EVENT_MAX
+    FCB_ASEL_EVENT_TEST_EVENT,
+    FCB_ASEL_EVENT_MAX 
 } FCB_ASEL_event_id_t;
 
 typedef enum
 {
-    FCB_ASEL_EVENT_MAX = 0
+    FCB_PDL_EVENT_MAX = 0
 } FCB_PDL_event_id_t;
 
 typedef struct

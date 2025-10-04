@@ -14,8 +14,6 @@ static void FCB_error_handler(FCB_status_t status)
 }
 
 
-static uint32_t b;
-
 #define FCB_VALIDATE_NOT_NULL(fc_ptr)                     \
     do                                                    \
     {                                                     \
@@ -87,13 +85,13 @@ static bool validate_init_params(const FCB_context_t* fc)
         return false;
     }
 
-    if (params->p_header == NULL)
-    {
-        return false;
-    }
-
     if (params->instance_type == FCB_INSTANCE_TYPE_PDL)
     {
+        if (params->p_header == NULL)
+        {
+            return false;
+        }
+
         const FCB_PDL_header_t* pdl_header = (const FCB_PDL_header_t*)params->p_header;
         if (pdl_header->size > FCB_MAX_ASEL_EVENT_SIZE)
         {
@@ -115,8 +113,6 @@ static void fcb_handle_offset_for_asel_event(FCB_context_t* fc, size_t payload_s
 
     *sector_if_already_full = false;
 
-    const uint32_t usable_bytes = fc->storage_params.sector_size - INFO_TOTAL_SIZE;
-
     uint32_t header_new_offset = fc->info.header_offset + sizeof(FCB_ASEL_header_t); 
     uint32_t payload_new_offset = fc->info.payload_offset - (uint32_t)payload_size; 
     
@@ -131,11 +127,7 @@ static void fcb_handle_offset_for_asel_event(FCB_context_t* fc, size_t payload_s
         fc->info.current_sector = (fc->info.current_sector + 1U) % fc->storage_params.total_number_of_sectors;
         *sector_if_already_full = true;
     }
-    else
-    {
-        fc->info.header_offset = header_new_offset;
-        fc->info.payload_offset = payload_new_offset;
-    }
+
 }
 
 static bool fcb_validate_asel_event_params(const FCB_context_t* fc, uint8_t event_id, size_t payload_size, const uint8_t* payload)
@@ -275,6 +267,9 @@ bool FCB_write_ASEL_event(FCB_context_t* fc, uint8_t event_id, size_t payload_si
 
     fc->info.num_of_events_sector++;
     fc->info.num_of_events_total++;
+    fc->info.header_offset += sizeof(FCB_ASEL_header_t);
+    fc->info.payload_offset -= (uint32_t)payload_size;
+
     fcb_add_event_bit_to_the_cache(event_id, &fc->info.num_of_events_by_ID[0], sizeof(fc->info.num_of_events_by_ID));
 
     return true;
