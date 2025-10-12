@@ -8,15 +8,19 @@
 #define ID_CACHE_SIZE 16U // 16 bytes will represetn bitmask of 1 byte enumerator - 128 events
 
 #define FCB_MAX_ASEL_EVENT_SIZE 128U
+#define FCB_MAX_PDL_EVENT_SIZE 128U
 #define FCB_MAGIC_INFO_DEVIDER 0xAABB 
 #define FCB_CONTROL_BYTE_CLOSED 0x00
+#define FCB_CONTROL_BYTE_OPENED 0xFF
+
+#define FCB_MIN_NUM_OF_SECTORS 2 // at least 2 sectors are required - 1 for storage 1 for ring buffer capability   
+#define FCB_MAX_SECTOR_SIZE    4096 // we need it to know the max array size during the init info restore
 
 
 typedef bool (*FCB_cb_read_from_device)(uint8_t* data, uint32_t address, size_t size);
 typedef bool (*FCB_cb_write_to_device)(const uint8_t* data, uint32_t address, size_t size);
 typedef bool (*FCB_cb_erase_sector_on_device)(uint32_t address, size_t size);
-typedef bool (*FCB_cb_open_device)(void);
-typedef bool (*FCB_cb_close_device)(void);
+
 
 typedef enum
 {
@@ -31,15 +35,19 @@ typedef enum
     FCB_ERROR_INVALID_ARGUMENT,
     FCB_ERROR_INIT_NULL_PTR,
     FCB_ERROR_INSTANCE_NULL_PTR,
-    FCB_ERROR_END_OF_FILE
-} FCB_status_t;
+    FCB_ERROR_RESTORATION_FAILED,
+
+    FCB_ERROR_INVALID_FOOTER,
+
+    FCB_ERROR_NOT_SUPPORTED,
+} FCB_status_e;
 
 typedef enum
 {
     FCB_INSTANCE_TYPE_ASEL = 0,
     FCB_INSTANCE_TYPE_PDL,
     FCB_INSTANCE_MAX
-} FCB_instance_type_t;
+} FCB_instance_type_e;
 
 typedef enum
 {
@@ -47,23 +55,25 @@ typedef enum
     FCB_ASEL_EVENT_HUMIDITY,
     FCB_ASEL_EVENT_TEST_EVENT,
     FCB_ASEL_EVENT_MAX 
-} FCB_ASEL_event_id_t;
+} FCB_ASEL_event_id_e;
 
 typedef enum
 {
     FCB_PDL_EVENT_MAX = 0
-} FCB_PDL_event_id_t;
+} FCB_PDL_event_id_e;
+
+#pragma pack(push, 1)
 
 typedef struct
 {
-    FCB_ASEL_event_id_t ID;
+    FCB_ASEL_event_id_e ID;
     uint32_t            size;
     uint32_t            timestamp;
 } FCB_ASEL_header_t;
 
 typedef struct
 {
-    FCB_ASEL_event_id_t ID;
+    FCB_ASEL_event_id_e ID;
     uint32_t            size;
     uint16_t            tbr;
 } FCB_PDL_header_t;
@@ -83,9 +93,9 @@ typedef struct
 
 typedef struct
 {
-    FCB_instance_type_t instance_type;
+    FCB_instance_type_e instance_type;
     uint32_t            intial_offset;
-    uint32_t            total_number_of_sectors;
+    uint8_t             total_number_of_sectors;
     uint32_t            sector_size;
     void*               p_header;
 } FCB_storage_params_t;
@@ -95,21 +105,25 @@ typedef struct
     FCB_cb_read_from_device       read_from_device;
     FCB_cb_write_to_device        write_to_device;
     FCB_cb_erase_sector_on_device erase_sector_on_device;
-    FCB_cb_open_device            open_device;
-    FCB_cb_close_device           close_device;
 } FCB_callbacks_t;
 
 typedef struct
 {
-    uint32_t current_sector;
+    // info about the current sector
+    uint32_t oldest_sector_idx;
+    uint32_t current_sector_idx;
     uint32_t header_offset;
     uint32_t payload_offset;
-    uint8_t running_sector_counter;
 
-    uint16_t num_of_events_sector;
-    uint32_t num_of_events_total;
+    uint16_t num_of_events_in_sector;
     uint8_t num_of_events_by_ID[ID_CACHE_SIZE];
+
+    // info about the whole storage
+     
+    uint8_t  running_sector_counter;
+
 } FCB_info_t;
+
 
 typedef struct
 {
@@ -117,16 +131,14 @@ typedef struct
     FCB_callbacks_t      callbacks;
     FCB_info_t           info;
     bool                 is_initialized;
-    FCB_status_t         last_error;
+    FCB_status_e         last_error;
 } FCB_context_t;
+
+#pragma pack(pop)
 
 bool FCB_init(FCB_context_t* fc);
 
-FCB_status_t FCB_fetch_info_from_storage(FCB_context_t* fc);
-
-FCB_status_t FCB_backup_context(FCB_context_t* fc);
-
-FCB_status_t FCB_restore_context(FCB_context_t* fc);
+bool FCB_restore_info_from_storage(FCB_context_t* fc);
 
 bool FCB_erase_all(FCB_context_t* fc);
 
@@ -134,10 +146,10 @@ bool FCB_write_ASEL_event(FCB_context_t* fc, uint8_t event_id, size_t payload_si
 
 bool FCB_dump_sector(FCB_context_t* fc, uint8_t* dump_buffer, size_t buffer_size, uint8_t sector_num);
 
-FCB_status_t FCB_get_number_of_events_by_ID(FCB_context_t* fc, uint8_t ID);
+FCB_status_e FCB_get_number_of_events_by_ID(FCB_context_t* fc, uint8_t ID);
 
-FCB_status_t FCB_get_ASEL_num_of_events_by_ID(FCB_context_t* fc, uint8_t ID, uint32_t p_num_of_events);
+FCB_status_e FCB_get_ASEL_num_of_events_by_ID(FCB_context_t* fc, uint8_t ID, uint32_t p_num_of_events);
 
-FCB_status_t FCB_get_ASEL_num_of_events_total(FCB_context_t* fc, uint8_t ID, uint32_t p_num_of_events);
+FCB_status_e FCB_get_ASEL_num_of_events_total(FCB_context_t* fc, uint8_t ID, uint32_t p_num_of_events);
 
-FCB_status_t FCB_get_ASEL_events_headers_by_ID(FCB_context_t* fc, uint8_t ID);
+FCB_status_e FCB_get_ASEL_events_headers_by_ID(FCB_context_t* fc, uint8_t ID);

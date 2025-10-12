@@ -108,15 +108,15 @@ int parse_asel_events_from_file(const char* path,
 //     return stop_on_error ? 0 : (int)sent;
 // }
 
-// void load_events_to_ram()
-// {
-//     int rc = parse_asel_events_from_file("events_to_upload.bin", &events, &count);
-//     if (rc != 0) {
-//         ASSERT_FAIL();
-//     }
-//       rc = send_asel_events(events, count, /*stop_on_error=*/1);
+void load_events_to_ram()
+{
+    int rc = parse_asel_events_from_file("events_to_upload.bin", &events, &count);
+    if (rc != 0) {
+        ASSERT_FAIL();
+    }
+      rc = send_asel_events(events, count, /*stop_on_error=*/1);
 
-// }
+}
 
 static uint8_t  *g_mem        = NULL;  // contiguous fake flash
 static uint8_t **g_sector     = NULL;  // sector pointers
