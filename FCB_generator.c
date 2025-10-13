@@ -66,7 +66,7 @@ static bool fcb_validate_init_params(const FCB_context_t* fc)
     {
         return false;
     }
-    else if (params->sector_size <= (INFO_TOTAL_SIZE + sizeof(FCB_ASEL_header_t)))
+    else if (params->sector_size <= (INFO_TOTAL_SIZE + sizeof(FCB_ASEL_header_t) + FCB_MAX_ASEL_EVENT_SIZE))
     {
         return false;
     }
@@ -140,6 +140,12 @@ static bool fcb_validate_asel_event_params(const FCB_context_t* fc, uint8_t even
     FCB_VALIDATE_NOT_NULL(fc);
 
     const FCB_storage_params_t* params = &fc->storage_params;
+
+    if( event_id >= FCB_ASEL_EVENT_MAX)
+    {
+        FCB_error_handler(FCB_ERROR_INVALID_ARGUMENT);
+        return false;
+    }
 
     if (params->instance_type != FCB_INSTANCE_TYPE_ASEL)
     {
@@ -359,7 +365,13 @@ bool FCB_erase_all(FCB_context_t* fc)
     fc->info.current_sector_idx = (fc->storage_params.intial_offset / fc->storage_params.sector_size) % fc->storage_params.total_number_of_sectors;
     fc->info.running_sector_counter = 0U;
     fc->info.payload_offset = fc->storage_params.sector_size - INFO_TOTAL_SIZE;
+    fc->info.header_offset = 0;
     
+    if (!fcb_open_new_sector(fc))
+    {
+        FCB_error_handler(FCB_ERROR_OPEN_SECTOR_FAILED);
+        return false;
+    }
 
     return true;
 }
