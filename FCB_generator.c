@@ -258,16 +258,15 @@ bool FCB_write_ASEL_event(FCB_context_t* fc, uint8_t event_id, uint32_t payload_
         //open the new sector 
         fcb_open_new_sector(fc);
     }
-    else
-    {
-        fc->info.header_offset += sizeof(FCB_ASEL_header_t);
-    }
-    fc->info.payload_offset -= (uint32_t)payload_size;
+    uint32_t header_write_offset = fc->info.header_offset;
+    uint32_t payload_write_offset = fc->info.payload_offset - payload_size;
 
     FCB_ASEL_header_t event_header = {.ID = (FCB_ASEL_event_id_e)event_id, .size = (uint32_t)payload_size};
     event_header.timestamp = 0; // TO DO - get the timestamp from RTC
 
-    uint32_t address_to_write_header = fc->storage_params.intial_offset + (fc->info.current_sector_idx * fc->storage_params.sector_size) + fc->info.header_offset;
+    uint32_t address_to_write_header = fc->storage_params.intial_offset +
+                                       (fc->info.current_sector_idx * fc->storage_params.sector_size) +
+                                       header_write_offset;
     res = fc->callbacks.write_to_device((uint8_t*)&event_header, address_to_write_header, sizeof(FCB_ASEL_header_t));
     if (!res)
     {
@@ -276,7 +275,9 @@ bool FCB_write_ASEL_event(FCB_context_t* fc, uint8_t event_id, uint32_t payload_
     }
     if(payload_size != 0)
     {
-        uint32_t address_to_write_payload = fc->storage_params.intial_offset + (fc->info.current_sector_idx * fc->storage_params.sector_size) + fc->info.payload_offset;
+        uint32_t address_to_write_payload = fc->storage_params.intial_offset +
+                                            (fc->info.current_sector_idx * fc->storage_params.sector_size) +
+                                            payload_write_offset;
         res = fc->callbacks.write_to_device((uint8_t*)payload, address_to_write_payload, payload_size);
         if (!res)
         {
@@ -286,8 +287,8 @@ bool FCB_write_ASEL_event(FCB_context_t* fc, uint8_t event_id, uint32_t payload_
     }
 
     fc->info.num_of_events_in_sector++;
-    fc->info.header_offset += sizeof(FCB_ASEL_header_t);
-    fc->info.payload_offset -= (uint32_t)payload_size;
+    fc->info.header_offset = header_write_offset + sizeof(FCB_ASEL_header_t);
+    fc->info.payload_offset = payload_write_offset;
 
     fcb_add_event_bit_to_the_cache(event_id, &fc->info.num_of_events_by_ID[0], sizeof(fc->info.num_of_events_by_ID));
 

@@ -76,7 +76,7 @@ void test_init_asel_success(void)
     TEST_ASSERT_EQUAL_UINT32(0U, g_ctx.info.current_sector_idx);
     TEST_ASSERT_EQUAL_UINT8(0U, g_ctx.info.running_sector_counter);
     TEST_ASSERT_EQUAL_UINT32(TEST_SECTOR_SIZE - INFO_TOTAL_SIZE, g_ctx.info.payload_offset);
-    TEST_ASSERT_EQUAL_UINT32(sizeof(FCB_ASEL_header_t), g_ctx.info.header_offset);
+    TEST_ASSERT_EQUAL_UINT32(0U, g_ctx.info.header_offset);
     for (uint32_t i = 0; i < ID_CACHE_SIZE; i++)
     {
         TEST_ASSERT_EQUAL_UINT8(0xFF, g_ctx.info.num_of_events_by_ID[i]);
