@@ -256,7 +256,14 @@ bool FCB_write_ASEL_event(FCB_context_t* fc, uint8_t event_id, uint32_t payload_
         fc->info.header_offset = 0;
         fc->info.payload_offset = fc->storage_params.sector_size - INFO_TOTAL_SIZE;
         fc->info.running_sector_counter++; /// will overlap one day
-        fc->info.current_sector_idx = (fc->info.current_sector_idx + 1U) % fc->storage_params.total_number_of_sectors;
+
+        uint32_t next_sector_idx = (fc->info.current_sector_idx + 1U) % fc->storage_params.total_number_of_sectors;
+        if (next_sector_idx == fc->info.oldest_sector_idx)
+        {
+            fc->info.oldest_sector_idx = (fc->info.oldest_sector_idx + 1U) % fc->storage_params.total_number_of_sectors;
+        }
+        fc->info.current_sector_idx = next_sector_idx;
+
         fc->info.num_of_events_in_sector = 0;
         memset(&fc->info.num_of_events_by_ID, 0xFF, sizeof(fc->info.num_of_events_by_ID));
 
