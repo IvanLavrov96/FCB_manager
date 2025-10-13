@@ -40,6 +40,7 @@ typedef enum
     FCB_ERROR_CLOSE_SECTOR_FAILED,
     FCB_ERROR_OPEN_SECTOR_FAILED,
     FCB_ERROR_INVALID_FOOTER,
+    FCB_ERROR_INVALID_HEADER,
 
     FCB_ERROR_NOT_SUPPORTED,
 } FCB_status_e;
@@ -148,7 +149,16 @@ bool FCB_write_ASEL_event(FCB_context_t* fc, uint8_t event_id, uint32_t payload_
 
 bool FCB_dump_sector(FCB_context_t* fc, uint8_t* dump_buffer, uint32_t buffer_size, uint8_t sector_num);
 
-FCB_status_e FCB_get_number_of_events_by_ID(FCB_context_t* fc, uint8_t ID);
+FCB_status_e FCB_get_number_of_events_by_ID(FCB_context_t* fc, uint8_t ID, bool if_to_count_all, uint32_t* p_num_of_events);
+
+FCB_status_e FCB_get_last_events(FCB_context_t* fc,
+                                 uint8_t ID,
+                                 uint32_t max_events,
+                                 uint32_t* timestamps,
+                                 uint32_t timestamps_capacity,
+                                 uint8_t* payload_buffer,
+                                 uint32_t payload_buffer_size,
+                                 uint32_t* p_num_of_events);
 
 FCB_status_e FCB_get_ASEL_num_of_events_by_ID(FCB_context_t* fc, uint8_t ID, uint32_t p_num_of_events);
 

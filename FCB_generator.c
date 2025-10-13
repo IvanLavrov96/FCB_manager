@@ -462,7 +462,6 @@ bool FCB_restore_info_from_storage(FCB_context_t* fc)
 
     // temp buffer to download the openFCB_MAX_SECTOR_SIZEed sector 
     uint8_t sector_buffer[FCB_MAX_SECTOR_SIZE];
-    memset(sector_buffer, 0xFF, sizeof(sector_buffer));
     
     // references holder to check if the ASEL header is empty
     FCB_ASEL_header_t empty_event_header;
