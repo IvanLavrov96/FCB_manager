@@ -1,0 +1,6 @@
+#define ASSERT_FAIL() do { TEST_ASSERT_TRUE(false); } while(0)
+#define ASSERT_TRUE(x) do { TEST_ASSERT_TRUE(x); } while(0)
+#define ASSERT_FALSE(x) do { TEST_ASSERT_FALSE(x); } while(0)   
+#define ASSERT_EQUAL(expected, actual) do { TEST_ASSERT_EQUAL(expected, actual); } while(0)
+#define ASSERT_NOT_NULL(ptr) do { TEST_ASSERT_NOT_NULL(ptr); } while(0)
+#define ASSERT_NULL(ptr) do { TEST_ASSERT_NULL(ptr); } while(0)

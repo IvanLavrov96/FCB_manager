@@ -108,7 +108,7 @@ static bool fcb_validate_init_params(const FCB_context_t* fc)
     return true;
 }
 
-static void fcb_handle_offset_for_asel_event(FCB_context_t* fc, size_t payload_size, bool* sector_if_already_full)
+static void fcb_check_offset_for_asel_event(FCB_context_t* fc, uint32_t payload_size, bool* sector_if_already_full)
 {
     FCB_VALIDATE_NOT_NULL(fc);
     FCB_VALIDATE_NOT_NULL(sector_if_already_full);
@@ -116,23 +116,22 @@ static void fcb_handle_offset_for_asel_event(FCB_context_t* fc, size_t payload_s
     *sector_if_already_full = false;
 
     uint32_t header_new_offset = fc->info.header_offset + sizeof(FCB_ASEL_header_t); 
+    if (payload_size > fc->info.payload_offset) 
+    { 
+        *sector_if_already_full = true;
+         return; 
+    }
+
     uint32_t payload_new_offset = fc->info.payload_offset - (uint32_t)payload_size; 
     
     if(header_new_offset >= payload_new_offset)
     {
-        fc->info.header_offset = 0;
-        fc->info.payload_offset = fc->storage_params.sector_size - INFO_TOTAL_SIZE;
-
-        /// will overlap one day
-        fc->info.running_sector_counter++;
-        
-        fc->info.current_sector_idx = (fc->info.current_sector_idx + 1U) % fc->storage_params.total_number_of_sectors;
         *sector_if_already_full = true;
     }
 
 }
 
-static bool fcb_validate_asel_event_params(const FCB_context_t* fc, uint8_t event_id, size_t payload_size, const uint8_t* payload)
+static bool fcb_validate_asel_event_params(const FCB_context_t* fc, uint8_t event_id, uint32_t payload_size, const uint8_t* payload)
 {
     FCB_VALIDATE_NOT_NULL(fc);
 
@@ -220,7 +219,7 @@ static bool fcb_close_full_sector(FCB_context_t* fc)
 }
 
 
-bool FCB_write_ASEL_event(FCB_context_t* fc, uint8_t event_id, size_t payload_size, const uint8_t* payload)
+bool FCB_write_ASEL_event(FCB_context_t* fc, uint8_t event_id, uint32_t payload_size, const uint8_t* payload)
 {
     FCB_VALIDATE_IS_INIT(fc);
 
@@ -232,13 +231,22 @@ bool FCB_write_ASEL_event(FCB_context_t* fc, uint8_t event_id, size_t payload_si
     bool sector_is_full = false;
     bool res = false;
 
-    fcb_handle_offset_for_asel_event(fc, payload_size, &sector_is_full);
+    fcb_check_offset_for_asel_event(fc, payload_size, &sector_is_full);
 
     if(sector_is_full)
     {
         /// close the sector - fullfill the info and sign it
         fcb_close_full_sector(fc);
-        //erase the following sector
+
+        
+        fc->info.header_offset = 0;
+        fc->info.payload_offset = fc->storage_params.sector_size - INFO_TOTAL_SIZE;
+        fc->info.running_sector_counter++; /// will overlap one day
+        fc->info.current_sector_idx = (fc->info.current_sector_idx + 1U) % fc->storage_params.total_number_of_sectors;
+        fc->info.num_of_events_in_sector = 0;
+        memset(&fc->info.num_of_events_by_ID, 0xFF, sizeof(fc->info.num_of_events_by_ID));
+
+        //before using the new sector, we need to check if it is empty, if not we need to erase the following sector
         uint32_t sector_address = fc->storage_params.intial_offset + (fc->info.current_sector_idx * fc->storage_params.sector_size);
         res = fc->callbacks.erase_sector_on_device(sector_address, fc->storage_params.sector_size);
         if (!res)
@@ -247,16 +255,20 @@ bool FCB_write_ASEL_event(FCB_context_t* fc, uint8_t event_id, size_t payload_si
             return false;
         }
 
-        //reset the info data
-         fc->info.num_of_events_in_sector = 0;
-         memset(&fc->info.num_of_events_by_ID, 0xFF, sizeof(fc->info.num_of_events_by_ID));
-
         //open the new sector 
         fcb_open_new_sector(fc);
     }
+    else
+    {
+        fc->info.header_offset += sizeof(FCB_ASEL_header_t);
+    }
+    fc->info.payload_offset -= (uint32_t)payload_size;
+
+    FCB_ASEL_header_t event_header = {.ID = (FCB_ASEL_event_id_e)event_id, .size = (uint32_t)payload_size};
+    event_header.timestamp = 0; // TO DO - get the timestamp from RTC
 
     uint32_t address_to_write_header = fc->storage_params.intial_offset + (fc->info.current_sector_idx * fc->storage_params.sector_size) + fc->info.header_offset;
-    res = fc->callbacks.write_to_device((uint8_t*)payload, address_to_write_header, payload_size);
+    res = fc->callbacks.write_to_device((uint8_t*)&event_header, address_to_write_header, sizeof(FCB_ASEL_header_t));
     if (!res)
     {
         FCB_error_handler(FCB_ERROR_WRITE);
@@ -282,7 +294,7 @@ bool FCB_write_ASEL_event(FCB_context_t* fc, uint8_t event_id, size_t payload_si
     return true;
 }
 
-bool FCB_dump_sector(FCB_context_t* fc, uint8_t* dump_buffer, size_t buffer_size, uint8_t sector_num)
+bool FCB_dump_sector(FCB_context_t* fc, uint8_t* dump_buffer, uint32_t buffer_size, uint8_t sector_num)
 {
     FCB_VALIDATE_IS_INIT(fc);
     FCB_VALIDATE_NOT_NULL(dump_buffer);
@@ -331,6 +343,7 @@ bool FCB_erase_all(FCB_context_t* fc)
     memset(&fc->info, 0, sizeof(fc->info));
     fc->info.current_sector_idx = (fc->storage_params.intial_offset / fc->storage_params.sector_size) % fc->storage_params.total_number_of_sectors;
     fc->info.running_sector_counter = 0U;
+    fc->info.payload_offset = fc->storage_params.sector_size - INFO_TOTAL_SIZE;
     
 
     return true;
@@ -339,7 +352,7 @@ bool FCB_erase_all(FCB_context_t* fc)
 bool FCB_init(FCB_context_t* fc)
 {
     
-    FCB_VALIDATE_IS_INIT(fc);
+    FCB_VALIDATE_NOT_NULL(fc);
 
     fc->is_initialized = false;
     memset(&fc->info, 0, sizeof(fc->info));
@@ -396,8 +409,8 @@ bool FCB_restore_info_from_storage(FCB_context_t* fc)
     FCB_status_e status = FCB_OK;
 
     // variables for finding the newest and olderst written sectors
-    uint32_t boundary_first,boundary_last,num_of_non_empty_sectors = 0;  
-    uint8_t  latest_max_sector_idx,previous_sector_idx = 0;          
+    uint32_t boundary_first = 0, boundary_last = 0, num_of_non_empty_sectors = 0;  
+    uint8_t  latest_max_sector_idx = 0, previous_sector_idx = 0;          
     bool wrap_found = false;
     bool last_sector_is_opened = false;
 
@@ -405,7 +418,8 @@ bool FCB_restore_info_from_storage(FCB_context_t* fc)
     FCB_info_t temp_info; 
     memset(&temp_info, 0, sizeof(temp_info));
     memset(temp_info.num_of_events_by_ID, 0xFF, sizeof(temp_info.num_of_events_by_ID));
-
+    temp_info.payload_offset = fc->storage_params.sector_size - INFO_TOTAL_SIZE;
+    
     // temp holder for the sector footer
     FCB_info_sector_footer_t info_footer;
     memset((uint8_t*)&info_footer, 0xFF, sizeof(info_footer));
@@ -421,7 +435,6 @@ bool FCB_restore_info_from_storage(FCB_context_t* fc)
     // references holder to check if the ASEL header is empty
     FCB_ASEL_header_t empty_event_header;
     memset(&empty_event_header, 0xFF, sizeof(empty_event_header));
-
 
     for (uint32_t sector_cnt = 0; sector_cnt < fc->storage_params.total_number_of_sectors; sector_cnt++)
     {

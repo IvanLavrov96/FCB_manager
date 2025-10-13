@@ -23,17 +23,17 @@ static bool stub_close_device(void)
     return true;
 }
 
-static bool stub_read_from_flash(uint8_t* data, uint32_t address, size_t size)
+static bool stub_read_from_flash(uint8_t* data, uint32_t address, uint32_t size)
 {
     return fake_flash_read(address, size, data);
 }
 
-static bool stub_write_to_flash(const uint8_t* data, uint32_t address, size_t size)
+static bool stub_write_to_flash(const uint8_t* data, uint32_t address, uint32_t size)
 {
     return fake_flash_write(address, size, data);
 }
 
-static bool stub_erase_sector(uint32_t address, size_t size)
+static bool stub_erase_sector(uint32_t address, uint32_t size)
 {
     return fake_flash_erase(address, size);
 }
@@ -77,7 +77,7 @@ void test_init_asel_success(void)
     TEST_ASSERT_EQUAL_UINT8(0U, g_ctx.info.running_sector_counter);
     TEST_ASSERT_EQUAL_UINT32(TEST_SECTOR_SIZE - INFO_TOTAL_SIZE, g_ctx.info.payload_offset);
     TEST_ASSERT_EQUAL_UINT32(sizeof(FCB_ASEL_header_t), g_ctx.info.header_offset);
-    for (size_t i = 0; i < ID_CACHE_SIZE; i++)
+    for (uint32_t i = 0; i < ID_CACHE_SIZE; i++)
     {
         TEST_ASSERT_EQUAL_UINT8(0xFF, g_ctx.info.num_of_events_by_ID[i]);
     }

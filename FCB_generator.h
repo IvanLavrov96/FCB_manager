@@ -17,9 +17,9 @@
 #define FCB_MAX_SECTOR_SIZE    4096 // we need it to know the max array size during the init info restore
 
 
-typedef bool (*FCB_cb_read_from_device)(uint8_t* data, uint32_t address, size_t size);
-typedef bool (*FCB_cb_write_to_device)(const uint8_t* data, uint32_t address, size_t size);
-typedef bool (*FCB_cb_erase_sector_on_device)(uint32_t address, size_t size);
+typedef bool (*FCB_cb_read_from_device)(uint8_t* data, uint32_t address, uint32_t size);
+typedef bool (*FCB_cb_write_to_device)(const uint8_t* data, uint32_t address, uint32_t size);
+typedef bool (*FCB_cb_erase_sector_on_device)(uint32_t address, uint32_t size);
 
 
 typedef enum
@@ -142,9 +142,9 @@ bool FCB_restore_info_from_storage(FCB_context_t* fc);
 
 bool FCB_erase_all(FCB_context_t* fc);
 
-bool FCB_write_ASEL_event(FCB_context_t* fc, uint8_t event_id, size_t payload_size, const uint8_t* payload);
+bool FCB_write_ASEL_event(FCB_context_t* fc, uint8_t event_id, uint32_t payload_size, const uint8_t* payload);
 
-bool FCB_dump_sector(FCB_context_t* fc, uint8_t* dump_buffer, size_t buffer_size, uint8_t sector_num);
+bool FCB_dump_sector(FCB_context_t* fc, uint8_t* dump_buffer, uint32_t buffer_size, uint8_t sector_num);
 
 FCB_status_e FCB_get_number_of_events_by_ID(FCB_context_t* fc, uint8_t ID);
 

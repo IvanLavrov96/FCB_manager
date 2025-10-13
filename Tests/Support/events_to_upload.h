@@ -33,6 +33,6 @@ static const ASEL_Event events_to_upload[] = {
     { FCB_ASEL_EVENT_TEST_EVENT,    (uint8_t)sizeof(payload_test_event),    payload_test_event },
 };
 
-static const size_t events_to_upload_count = sizeof(events_to_upload) / sizeof(events_to_upload[0]);
+static const uint32_t events_to_upload_count = sizeof(events_to_upload) / sizeof(events_to_upload[0]);
 
 #endif /* EVENTS_TO_UPLOAD_H */

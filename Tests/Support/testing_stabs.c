@@ -11,11 +11,11 @@ typedef struct {
 } ASEL_Event;
 
 ASEL_Event* events = NULL;
-size_t count = 0;
+uint32_t count = 0;
 
 int parse_asel_events_from_file(const char* path,
                                 ASEL_Event** out_events,
-                                size_t* out_count)
+                                uint32_t* out_count)
 {
     if (!path || !out_events || !out_count) return -1;
     *out_events = NULL;
@@ -24,7 +24,7 @@ int parse_asel_events_from_file(const char* path,
     FILE* f = fopen(path, "rb");
     if (!f) return -2;
 
-    size_t cap = 8, n = 0;
+    uint32_t cap = 8, n = 0;
     ASEL_Event* ev = (ASEL_Event*)malloc(cap * sizeof(*ev));
     if (!ev) { fclose(f); return -5; }
 
@@ -34,14 +34,14 @@ int parse_asel_events_from_file(const char* path,
             // EOF exactly at a record boundary → success
             if (feof(f)) break;
             // I/O error (rare)
-            for (size_t i = 0; i < n; ++i) free(ev[i].payload);
+            for (uint32_t i = 0; i < n; ++i) free(ev[i].payload);
             free(ev); fclose(f); return -3;
         }
 
         int c_sz = fgetc(f);
         if (c_sz == EOF) {
             // Truncated: we got an ID but no SIZE
-            for (size_t i = 0; i < n; ++i) free(ev[i].payload);
+            for (uint32_t i = 0; i < n; ++i) free(ev[i].payload);
             free(ev); fclose(f); return -3;
         }
 
@@ -50,10 +50,10 @@ int parse_asel_events_from_file(const char* path,
 
         // Ensure capacity
         if (n == cap) {
-            size_t new_cap = cap * 2;
+            uint32_t new_cap = cap * 2;
             ASEL_Event* tmp = (ASEL_Event*)realloc(ev, new_cap * sizeof(*ev));
             if (!tmp) {
-                for (size_t i = 0; i < n; ++i) free(ev[i].payload);
+                for (uint32_t i = 0; i < n; ++i) free(ev[i].payload);
                 free(ev); fclose(f); return -5;
             }
             ev = tmp; cap = new_cap;
@@ -64,13 +64,13 @@ int parse_asel_events_from_file(const char* path,
         if (size > 0) {
             payload = (uint8_t*)malloc(size);
             if (!payload) {
-                for (size_t i = 0; i < n; ++i) free(ev[i].payload);
+                for (uint32_t i = 0; i < n; ++i) free(ev[i].payload);
                 free(ev); fclose(f); return -5;
             }
-            size_t got = fread(payload, 1, size, f);
-            if (got != (size_t)size) {
+            uint32_t got = fread(payload, 1, size, f);
+            if (got != (uint32_t)size) {
                 free(payload);
-                for (size_t i = 0; i < n; ++i) free(ev[i].payload);
+                for (uint32_t i = 0; i < n; ++i) free(ev[i].payload);
                 free(ev); fclose(f); return -4;  // truncated payload
             }
         }
@@ -120,16 +120,16 @@ void load_events_to_ram()
 
 static uint8_t  *g_mem        = NULL;  // contiguous fake flash
 static uint8_t **g_sector     = NULL;  // sector pointers
-static size_t    g_num_sectors = 0;
-static size_t    g_sector_size = 0;
-static size_t    g_total_size  = 0;
+static uint32_t    g_num_sectors = 0;
+static uint32_t    g_sector_size = 0;
+static uint32_t    g_total_size  = 0;
 
 static inline bool is_inited(void) {
     return (g_mem != NULL) && (g_sector != NULL) &&
            (g_num_sectors > 0) && (g_sector_size > 0);
 }
 
-static inline bool range_ok(uint32_t offset, size_t size) {
+static inline bool range_ok(uint32_t offset, uint32_t size) {
     if (!is_inited()) return false;
     // Prevent overflow in offset + size
     if (size > g_total_size) return false;
@@ -138,7 +138,7 @@ static inline bool range_ok(uint32_t offset, size_t size) {
 }
 
 
-bool fake_flash_init(size_t num_sectors, size_t sector_size)
+bool fake_flash_init(uint32_t num_sectors, uint32_t sector_size)
 {
     if (num_sectors == 0 || sector_size == 0) return false;
     if (is_inited()) return false; // already inited; call deinit first
@@ -146,7 +146,7 @@ bool fake_flash_init(size_t num_sectors, size_t sector_size)
     // Compute total and check overflow
     uint64_t total64 = (uint64_t)num_sectors * (uint64_t)sector_size;
     if (total64 > SIZE_MAX) return false; // too big for this platform
-    g_total_size  = (size_t)total64;
+    g_total_size  = (uint32_t)total64;
     g_num_sectors = num_sectors;
     g_sector_size = sector_size;
 
@@ -160,7 +160,7 @@ bool fake_flash_init(size_t num_sectors, size_t sector_size)
         g_total_size = g_num_sectors = g_sector_size = 0;
         return false;
     }
-    for (size_t i = 0; i < g_num_sectors; ++i) {
+    for (uint32_t i = 0; i < g_num_sectors; ++i) {
         g_sector[i] = g_mem + i * g_sector_size;
     }
     return true;
@@ -177,10 +177,10 @@ void fake_flash_deinit(void)
 }
 
 /** Optional helpers for tests */
-size_t fake_flash_total_size(void)     { return g_total_size; }
-size_t fake_flash_sector_size(void)    { return g_sector_size; }
-size_t fake_flash_num_sectors(void)    { return g_num_sectors; }
-uint8_t* fake_flash_sector_ptr(size_t i)
+uint32_t fake_flash_total_size(void)     { return g_total_size; }
+uint32_t fake_flash_sector_size(void)    { return g_sector_size; }
+uint32_t fake_flash_num_sectors(void)    { return g_num_sectors; }
+uint8_t* fake_flash_sector_ptr(uint32_t i)
 {
     if (!is_inited() || i >= g_num_sectors) return NULL;
     return g_sector[i];
@@ -190,7 +190,7 @@ uint8_t* fake_flash_sector_ptr(size_t i)
  * Read from fake flash into dst.
  * Returns true on success; false if out of range or not initialized.
  */
-bool fake_flash_read(uint32_t offset, size_t size, uint8_t* dst)
+bool fake_flash_read(uint32_t offset, uint32_t size, uint8_t* dst)
 {
     if (!is_inited() || dst == NULL) return false;
     if (!range_ok(offset, size))     return false;
@@ -204,7 +204,7 @@ bool fake_flash_read(uint32_t offset, size_t size, uint8_t* dst)
  * This implementation allows arbitrary writes (no 1->0 rule).
  * Returns true on success; false if out of range or not initialized.
  */
-bool fake_flash_write(uint32_t offset, size_t size, const uint8_t* src)
+bool fake_flash_write(uint32_t offset, uint32_t size, const uint8_t* src)
 {
     if (!is_inited() || src == NULL) return false;
     if (!range_ok(offset, size))     return false;
@@ -220,7 +220,7 @@ bool fake_flash_write(uint32_t offset, size_t size, const uint8_t* src)
  * - Sets the region to 0xFF.
  * Returns true on success.
  */
-bool fake_flash_erase(uint32_t offset, size_t size)
+bool fake_flash_erase(uint32_t offset, uint32_t size)
 {
     if (!is_inited()) return false;
     if (g_sector_size == 0) return false;
