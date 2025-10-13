@@ -587,6 +587,12 @@ bool FCB_restore_info_from_storage(FCB_context_t* fc)
 
 
     exit:
-        return res;
-    
+        if (!res)
+        {
+            fc->last_error = status;
+            FCB_error_handler(status);
+            return false;
+        }
+        fc->last_error = FCB_OK;
+        return true;
 }
