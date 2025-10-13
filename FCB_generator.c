@@ -49,8 +49,8 @@ static bool fcb_add_event_bit_to_the_cache(uint8_t bit_index, uint8_t *bitmap, u
     uint8_t byte_index = bit_index / 8;
     uint8_t bit_mask   = (uint8_t)(1U << (bit_index % 8));
 
-    // Set the bit
-    bitmap[byte_index] |= bit_mask;
+    // Clear the bit (bitmap defaults to all ones meaning "unused")
+    bitmap[byte_index] &= (uint8_t)~bit_mask;
     return true;
 
 }
@@ -342,6 +342,7 @@ bool FCB_erase_all(FCB_context_t* fc)
 
     // Reset context info
     memset(&fc->info, 0, sizeof(fc->info));
+    memset(fc->info.num_of_events_by_ID, 0xFF, sizeof(fc->info.num_of_events_by_ID));
     fc->info.current_sector_idx = (fc->storage_params.intial_offset / fc->storage_params.sector_size) % fc->storage_params.total_number_of_sectors;
     fc->info.running_sector_counter = 0U;
     fc->info.payload_offset = fc->storage_params.sector_size - INFO_TOTAL_SIZE;
