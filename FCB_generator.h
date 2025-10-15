@@ -93,6 +93,7 @@ typedef struct
     uint8_t  id_cache[ID_CACHE_SIZE];
     uint8_t  sector_idx;
     uint16_t num_events;
+    uint32_t payload_offset;
     uint32_t ts_first;
     uint32_t ts_last;
     uint32_t crc;

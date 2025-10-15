@@ -202,6 +202,7 @@ static bool fcb_write_sector_info(FCB_context_t* fc, bool if_to_close)
     if(if_to_close)
     {
         info_footer.control_byte = FCB_CONTROL_BYTE_CLOSED;
+        info_footer.payload_offset = fc->info.payload_offset;
         memcpy(&info_footer.id_cache, &fc->info.num_of_events_by_ID, ID_CACHE_SIZE); 
         info_footer.num_events = fc->info.num_of_events_in_sector;
         info_footer.ts_first =  UINT32_MAX; // was written when opened  
@@ -216,6 +217,7 @@ static bool fcb_write_sector_info(FCB_context_t* fc, bool if_to_close)
         info_footer.ts_first = 0;
         info_footer.crc = UINT32_MAX;      
     }
+
 
     info_footer.sector_idx = fc->info.running_sector_counter;
     info_footer.instance_type = (uint8_t)fc->storage_params.instance_type;
@@ -533,6 +535,7 @@ bool FCB_get_last_N_events_with_TS_by_ID(FCB_context_t* fc,
             break;
         }
 
+        /// now need to find the lastest saved header and it's payload offsets
         /// find the limit of the header offsets 
         uint32_t header_limit = sector_effective_size;
         uint32_t payload_cursor_start = sector_effective_size;
