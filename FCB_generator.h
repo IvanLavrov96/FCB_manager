@@ -4,11 +4,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define INFO_TOTAL_SIZE 35U
-#define ID_CACHE_SIZE 16U // 16 bytes will represetn bitmask of 1 byte enumerator - 128 events
+#define INFO_TOTAL_SIZE 35
+#define ID_CACHE_SIZE 16 // 16 bytes will represetn bitmask of 1 byte enumerator - 128 events
 
-#define FCB_MAX_ASEL_EVENT_SIZE 128U
-#define FCB_MAX_PDL_EVENT_SIZE 128U
+#define FCB_MAX_ASEL_EVENT_SIZE 128
+#define FCB_MAX_PDL_EVENT_SIZE 128
 #define FCB_MAGIC_INFO_DEVIDER 0xAABB 
 #define FCB_CONTROL_BYTE_CLOSED 0x00
 #define FCB_CONTROL_BYTE_OPENED 0xFF
