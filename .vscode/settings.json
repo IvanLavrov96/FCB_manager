@@ -1,3 +1,6 @@
 {
-  "ceedlingExplorer.debugConfiguration": "Ceedling Debug"
+  "ceedlingExplorer.debugConfiguration": "Ceedling Debug",
+  "files.associations": {
+    "stdbool.h": "c"
+  }
 }

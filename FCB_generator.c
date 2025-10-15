@@ -440,20 +440,18 @@ bool FCB_get_last_N_events_with_TS_by_ID(FCB_context_t* fc,
         goto exit;
     }
 
-    uint32_t required_num_of_events = *p_num_of_events;
+    uint32_t requested_num_of_events = *p_num_of_events;
     uint32_t real_num_of_events = fc->info.asel_event_table[ID].num_of_events;
+    uint32_t target_num_of_events = (requested_num_of_events < real_num_of_events) ? requested_num_of_events
+                                                                                  : real_num_of_events;
+    *p_num_of_events = target_num_of_events;
 
-    if(required_num_of_events > real_num_of_events)
-    {
-        *p_num_of_events = real_num_of_events;
-    }
-
-    if(real_num_of_events == 0)
+    if (target_num_of_events == 0)
     {
         return true;
     }
-    else if(real_num_of_events * event_size > payload_buffer_size || 
-            real_num_of_events > timestamps_buffer_size/sizeof(uint32_t))
+    else if ((target_num_of_events * event_size) > payload_buffer_size ||
+             (target_num_of_events * sizeof(uint32_t)) > timestamps_buffer_size)
     {
         status = FCB_ERROR_NO_MEMORY;
         goto exit;
@@ -482,17 +480,10 @@ bool FCB_get_last_N_events_with_TS_by_ID(FCB_context_t* fc,
     }
 
 
-    uint32_t events_copied = 0;
-    uint32_t copy_timestamp_ptr = 0;
-    uint32_t copy_payload_ptr = 0;
+    uint32_t write_index = target_num_of_events;
 
     for (uint32_t step = 0; step < sectors_to_process; ++step)
     {
-        if (events_copied >= real_num_of_events)
-        {
-            break;
-        }
-
         uint32_t sector_idx = (current_idx + total_sectors - step) % total_sectors;
         uint32_t sector_address = fc->storage_params.intial_offset + (sector_idx * fc->storage_params.sector_size);
         uint32_t footer_address = sector_address + fc->storage_params.sector_size - INFO_TOTAL_SIZE;
@@ -540,48 +531,107 @@ bool FCB_get_last_N_events_with_TS_by_ID(FCB_context_t* fc,
             break;
         }
 
+        uint32_t header_limit = sector_effective_size;
+        uint32_t payload_cursor_start = sector_effective_size;
+
+        if (sector_is_open && sector_idx == current_idx)
+        {
+            header_limit = fc->info.header_offset;
+            payload_cursor_start = fc->info.payload_offset;
+        }
+        else
+        {
+            header_limit = (uint32_t)footer.num_events * sizeof(FCB_ASEL_header_t);
+            if (header_limit > sector_effective_size)
+            {
+                status = FCB_ERROR_INVALID_HEADER;
+                break;
+            }
+            payload_cursor_start = sector_effective_size;
+        }
 
         uint32_t header_offset = 0;
-        uint32_t payload_cursor = sector_effective_size;
-        uint32_t header_limit = sector_effective_size;
+        uint32_t payload_cursor_check = payload_cursor_start;
 
-        while ((header_offset + sizeof(FCB_ASEL_header_t)) <= header_limit && header_offset < payload_cursor)
+        while ((header_offset + sizeof(FCB_ASEL_header_t)) <= header_limit && header_offset < payload_cursor_check)
         {
             FCB_ASEL_header_t* event_header = (FCB_ASEL_header_t*)&sector_buffer[header_offset];
 
             if (memcmp(event_header, &empty_header, sizeof(FCB_ASEL_header_t)) == 0)
             {
-                break;  /// case with an opened sector - no more valid headers
+                break;
             }
 
             if (event_header->ID >= FCB_ASEL_EVENT_MAX ||
                 event_header->size > FCB_MAX_ASEL_EVENT_SIZE ||
-                event_header->size > payload_cursor)
+                event_header->size > payload_cursor_check)
             {
                 status = FCB_ERROR_INVALID_HEADER;
                 break;
             }
 
-            payload_cursor -= event_header->size;
+            if (payload_cursor_check < event_header->size ||
+                (payload_cursor_check - event_header->size) < (header_offset + sizeof(FCB_ASEL_header_t)))
+            {
+                status = FCB_ERROR_INVALID_HEADER;
+                break;
+            }
+
+            payload_cursor_check -= event_header->size;
+            header_offset += sizeof(FCB_ASEL_header_t);
+        }
+
+        if (status != FCB_OK)
+        {
+            break;
+        }
+
+        uint32_t payload_cursor = payload_cursor_check;
+
+        while (header_offset >= sizeof(FCB_ASEL_header_t) && payload_cursor <= sector_effective_size)
+        {
+            if (write_index == 0)
+            {
+                break;
+            }
+
+            header_offset -= sizeof(FCB_ASEL_header_t);
+            FCB_ASEL_header_t* event_header = (FCB_ASEL_header_t*)&sector_buffer[header_offset];
+
+            if (event_header->ID >= FCB_ASEL_EVENT_MAX ||
+                event_header->size > FCB_MAX_ASEL_EVENT_SIZE ||
+                (payload_cursor + event_header->size) > sector_effective_size)
+            {
+                status = FCB_ERROR_INVALID_HEADER;
+                break;
+            }
 
             if (event_header->ID == ID)
             {
-                if(events_copied >= *p_num_of_events)
+                if (event_header->size != event_size)
                 {
+                    status = FCB_ERROR_INVALID_HEADER;
                     break;
                 }
-                
-                events_copied++;
-                memcpy(&timestamps_buffer[copy_timestamp_ptr], &event_header->timestamp, sizeof(event_header->timestamp));
-                memcpy(&payload_buffer[copy_payload_ptr], &sector_buffer[payload_cursor], event_size);
 
-                copy_timestamp_ptr += sizeof(event_header->timestamp);
-                copy_payload_ptr += event_header->size;
+                uint32_t dst_index = write_index - 1;
+                timestamps_buffer[dst_index] = event_header->timestamp;
+                memcpy(&payload_buffer[dst_index * event_size],
+                       &sector_buffer[payload_cursor],
+                       event_size);
+                write_index--;
             }
 
-            header_offset += sizeof(FCB_ASEL_header_t);
+            payload_cursor += event_header->size;
+        }
+
+        if (status != FCB_OK || write_index == 0)
+        {
+            break;
         }
     }
+
+    uint32_t events_copied = target_num_of_events - write_index;
 
     if(status != FCB_OK)
     {
@@ -594,6 +644,8 @@ exit:
         fcb_error_handler(status);
         return false;
     }
+
+    *p_num_of_events = events_copied;
 
     return true;
 }
