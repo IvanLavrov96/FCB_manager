@@ -4,11 +4,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define INFO_TOTAL_SIZE 35
+#define INFO_TOTAL_SIZE (sizeof(FCB_info_sector_footer_t))
 #define ID_CACHE_SIZE 16 // 16 bytes will represetn bitmask of 1 byte enumerator - 128 events
 
 #define FCB_MAX_ASEL_EVENT_SIZE 128
 #define FCB_MAX_PDL_EVENT_SIZE 128
+#define FCB_MAX_EVENTS_IN_SECTOR (FCB_MAX_SECTOR_SIZE / sizeof(FCB_ASEL_header_t))
+
 #define FCB_MAGIC_INFO_DEVIDER 0xAABB 
 #define FCB_CONTROL_BYTE_CLOSED 0x00
 #define FCB_CONTROL_BYTE_OPENED 0xFF
@@ -41,6 +43,8 @@ typedef enum
     FCB_ERROR_OPEN_SECTOR_FAILED,
     FCB_ERROR_INVALID_FOOTER,
     FCB_ERROR_INVALID_HEADER,
+
+    FCB_ERROR_INVALID_EVENT_PARAMS,
 
     FCB_ERROR_NOT_SUPPORTED,
 } FCB_status_e;
@@ -130,7 +134,6 @@ typedef struct
     // info about the whole storage
      
     uint8_t  running_sector_counter;
-
     FCB_asel_event_meta_t asel_event_table[FCB_ASEL_EVENT_MAX];
 
 } FCB_info_t;
