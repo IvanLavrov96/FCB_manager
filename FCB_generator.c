@@ -460,7 +460,7 @@ bool FCB_get_last_N_events_with_TS_by_ID(FCB_context_t* fc,
 
 
     uint32_t sector_effective_size = fc->storage_params.sector_size - INFO_TOTAL_SIZE;
-    uint32_t write_index = target_num_of_events;
+    uint32_t num_of_revealed_events = 0;
 
     uint8_t sector_buffer[FCB_MAX_SECTOR_SIZE];
 
@@ -481,7 +481,6 @@ bool FCB_get_last_N_events_with_TS_by_ID(FCB_context_t* fc,
     {
         sectors_to_process = (total_sectors - oldest_idx) + current_idx + 1;
     }
-
 
 
     for (uint32_t step = 0; step < sectors_to_process; ++step)
@@ -536,75 +535,35 @@ bool FCB_get_last_N_events_with_TS_by_ID(FCB_context_t* fc,
         }
 
         /// now need to find the lastest saved header and it's payload offsets
-        /// find the limit of the header offsets 
-        uint32_t header_limit = sector_effective_size;
-        uint32_t payload_cursor_start = sector_effective_size;
 
-        if (sector_is_open && sector_idx == current_idx)
+        uint32_t header_offset = 0;
+        uint32_t payload_offset = sector_effective_size;
+
+        if(sector_is_open)
         {
-            header_limit = fc->info.header_offset;
-            payload_cursor_start = fc->info.payload_offset;
+            header_offset = fc->info.header_offset;
+            payload_offset = fc->info.payload_offset;
         }
         else
         {
-            header_limit = (uint32_t)footer.num_events * sizeof(FCB_ASEL_header_t);
-            if (header_limit > sector_effective_size)
-            {
-                status = FCB_ERROR_INVALID_HEADER;
-                break;
-            }
-            payload_cursor_start = sector_effective_size;
+             header_offset =  (uint32_t)footer.num_events * sizeof(FCB_ASEL_header_t); /// from here going down
+             payload_offset = footer.payload_offset; /// from here going up
         }
 
-        uint32_t header_offset = 0;
-        uint32_t payload_cursor_check = payload_cursor_start;
-
-        while ((header_offset + sizeof(FCB_ASEL_header_t)) <= header_limit && header_offset < payload_cursor_check)
+        /// if offsets had gone wrong
+        if (header_offset > payload_offset)
         {
-            FCB_ASEL_header_t* event_header = (FCB_ASEL_header_t*)&sector_buffer[header_offset];
-
-            if (memcmp(event_header, &empty_header, sizeof(FCB_ASEL_header_t)) == 0)
-            {
-                break;
-            }
-
-            if (event_header->ID >= FCB_ASEL_EVENT_MAX ||
-                event_header->size > FCB_MAX_ASEL_EVENT_SIZE ||
-                event_header->size > payload_cursor_check)
-            {
-                status = FCB_ERROR_INVALID_HEADER;
-                break;
-            }
-
-            if (payload_cursor_check < event_header->size ||
-                (payload_cursor_check - event_header->size) < (header_offset + sizeof(FCB_ASEL_header_t)))
-            {
-                status = FCB_ERROR_INVALID_HEADER;
-                break;
-            }
-
-            payload_cursor_check -= event_header->size;
-            header_offset += sizeof(FCB_ASEL_header_t);
-        }
-
-        if (status != FCB_OK)
-        {
+            status = FCB_ERROR_INVALID_HEADER;
             break;
         }
 
-        uint32_t payload_cursor_iter = payload_cursor_check;
-        uint32_t header_cursor = header_offset;
-
-        while (header_cursor >= sizeof(FCB_ASEL_header_t) && payload_cursor_iter < payload_cursor_start)
+        /// go over the events from the newest to the oldest and copy them out
+        while (header_offset >= 0 || num_of_revealed_events != target_num_of_events)
         {
-            if (write_index == 0)
-            {
-                break;
-            }
+            FCB_ASEL_header_t* event_header = (FCB_ASEL_header_t*)&sector_buffer[header_offset];
+            uint32_t* p_corresponding_payload = &sector_buffer[payload_offset];
 
-            header_cursor -= sizeof(FCB_ASEL_header_t);
-            FCB_ASEL_header_t* event_header = (FCB_ASEL_header_t*)&sector_buffer[header_cursor];
-
+            /// case of broken header
             if (event_header->ID >= FCB_ASEL_EVENT_MAX ||
                 event_header->size > FCB_MAX_ASEL_EVENT_SIZE)
             {
@@ -612,39 +571,40 @@ bool FCB_get_last_N_events_with_TS_by_ID(FCB_context_t* fc,
                 break;
             }
 
-            if (event_header->size > (payload_cursor_start - payload_cursor_iter))
-            {
-                status = FCB_ERROR_INVALID_HEADER;
-                break;
-            }
-
-            uint32_t payload_start = payload_cursor_iter;
-            payload_cursor_iter += event_header->size;
-
+            /// if this is the event we are interested in 
             if (event_header->ID == ID)
             {
+                /// if the requested size is different from the saved one
                 if (event_header->size != event_size)
                 {
-                    status = FCB_ERROR_INVALID_HEADER;
-                    break;
+                    ASSERT_FAIL(); // no need to handle this case in production, will handle on the post process. Shall be faced on debug with an assert.
                 }
 
-                uint32_t dst_index = write_index - 1;
-                timestamps_buffer[dst_index] = event_header->timestamp;
-                memcpy(&payload_buffer[dst_index * event_size],
-                       &sector_buffer[payload_start],
-                       event_size);
-                write_index--;
-            }
-        }
+                /// copy the timestamp
+                timestamps_buffer[num_of_revealed_events] = event_header->timestamp;
+                /// copy the payload
+                if(event_size != 0)
+                {
+                    memcpy(&payload_buffer[num_of_revealed_events * event_size],&sector_buffer[payload_offset],event_size);
+                }
+                num_of_revealed_events++;
 
-        if (status != FCB_OK || write_index == 0)
-        {
-            break;
+            }
+
+            payload_offset += event_header->size;
+            header_offset -= sizeof(FCB_ASEL_header_t);
+
         }
+        /// continue to the next sector
+
     }
 
-    uint32_t events_copied = target_num_of_events - write_index;
+    if(num_of_revealed_events != target_num_of_events)
+    {
+        status = FCB_ERROR_NUM_OF_EVENTS_NOT_MATCH_THE_MEMORY;
+        goto exit;
+    }
+
 
     if(status != FCB_OK)
     {
@@ -657,8 +617,6 @@ exit:
         fcb_error_handler(status);
         return false;
     }
-
-    *p_num_of_events = events_copied;
 
     return true;
 }
