@@ -168,6 +168,21 @@ static bool fcb_validate_asel_event_params(const FCB_context_t* fc, uint8_t even
     return true;
 }
 
+static void fcb_record_asel_event_meta(FCB_asel_event_meta_t* table, FCB_ASEL_event_id_e event_id, uint32_t timestamp)
+{
+    if (table == NULL || event_id >= FCB_ASEL_EVENT_MAX)
+    {
+        return;
+    }
+
+    FCB_asel_event_meta_t* entry = &table[event_id];
+    entry->num_of_events++;
+    if (entry->num_of_events == 1U || entry->latest_timestamp < timestamp)
+    {
+        entry->latest_timestamp = timestamp;
+    }
+}
+
 static bool fcb_write_sector_info(FCB_context_t* fc, bool if_to_close)
 {
     FCB_VALIDATE_NOT_NULL(fc);  
@@ -317,6 +332,9 @@ bool FCB_write_ASEL_event(FCB_context_t* fc, uint8_t event_id, uint32_t payload_
     fc->info.payload_offset = payload_write_offset;
 
     fcb_add_event_bit_to_the_cache(event_id, &fc->info.num_of_events_by_ID[0], sizeof(fc->info.num_of_events_by_ID));
+    fcb_record_asel_event_meta(fc->info.asel_event_table,
+                               (FCB_ASEL_event_id_e)event_id,
+                               event_header.timestamp);
 
     return true;
 }
@@ -512,6 +530,216 @@ exit:
 }
 
 FCB_status_e FCB_get_last_events(FCB_context_t* fc,
+                                 uint8_t ID,
+                                 uint32_t event_size,
+                                 uint32_t max_events,
+                                 uint32_t* timestamps,
+                                 uint32_t timestamps_capacity,
+                                 uint8_t* payload_buffer,
+                                 uint32_t payload_buffer_size,
+                                 uint32_t* p_num_of_events)
+{
+    FCB_VALIDATE_NOT_NULL(fc);
+    FCB_VALIDATE_NOT_NULL(timestamps);
+    FCB_VALIDATE_NOT_NULL(payload_buffer);
+    FCB_VALIDATE_NOT_NULL(p_num_of_events);
+    FCB_VALIDATE_IS_INIT(fc);
+
+    FCB_status_e status = FCB_OK;
+    *p_num_of_events = 0U;
+
+    if (ID >= FCB_ASEL_EVENT_MAX || event_size == 0U || event_size > FCB_MAX_ASEL_EVENT_SIZE)
+    {
+        status = FCB_ERROR_INVALID_ARGUMENT;
+        goto exit;
+    }
+
+    if (max_events == 0U || timestamps_capacity == 0U)
+    {
+        goto exit;
+    }
+
+    const uint32_t total_sectors = fc->storage_params.total_number_of_sectors;
+    if (total_sectors == 0U)
+    {
+        goto exit;
+    }
+
+    const uint32_t sector_payload_size = fc->storage_params.sector_size - INFO_TOTAL_SIZE;
+    if (sector_payload_size > FCB_MAX_SECTOR_SIZE)
+    {
+        status = FCB_ERROR_INVALID_ARGUMENT;
+        goto exit;
+    }
+
+    uint8_t sector_buffer[FCB_MAX_SECTOR_SIZE];
+    FCB_ASEL_header_t empty_header;
+    memset(&empty_header, 0xFF, sizeof(empty_header));
+
+    uint32_t current_idx = fc->info.current_sector_idx;
+    uint32_t oldest_idx = fc->info.oldest_sector_idx;
+    uint32_t sectors_to_process = (current_idx >= oldest_idx)
+                                    ? (current_idx - oldest_idx) + 1U
+                                    : (total_sectors - oldest_idx) + current_idx + 1U;
+
+    uint32_t events_copied = 0U;
+    bool capacity_reached = false;
+
+    for (uint32_t step = 0; step < sectors_to_process; ++step)
+    {
+        if (events_copied >= max_events || events_copied >= timestamps_capacity)
+        {
+            break;
+        }
+
+        uint32_t sector_idx = (current_idx + total_sectors - step) % total_sectors;
+        uint32_t sector_address = fc->storage_params.intial_offset + (sector_idx * fc->storage_params.sector_size);
+        uint32_t footer_address = sector_address + fc->storage_params.sector_size - INFO_TOTAL_SIZE;
+
+        FCB_info_sector_footer_t footer;
+        if (!fc->callbacks.read_from_device((uint8_t*)&footer, footer_address, INFO_TOTAL_SIZE))
+        {
+            status = FCB_ERROR_READ;
+            goto exit;
+        }
+
+        bool sector_is_open = (footer.control_byte == FCB_CONTROL_BYTE_OPENED);
+        bool should_parse_sector = false;
+
+        if (!sector_is_open)
+        {
+            if (!fcb_validate_footer(&footer, fc->storage_params.instance_type))
+            {
+                status = FCB_ERROR_INVALID_FOOTER;
+                goto exit;
+            }
+
+            uint8_t mask = (uint8_t)(1U << (ID % 8U));
+            if ((footer.id_cache[ID / 8U] & mask) == 0U)
+            {
+                should_parse_sector = true;
+            }
+        }
+        else
+        {
+            should_parse_sector = true;
+            if (sector_idx == current_idx)
+            {
+                uint8_t mask = (uint8_t)(1U << (ID % 8U));
+                if ((fc->info.num_of_events_by_ID[ID / 8U] & mask) != 0U)
+                {
+                    continue;
+                }
+            }
+        }
+
+        if (!should_parse_sector)
+        {
+            continue;
+        }
+
+        if (!fc->callbacks.read_from_device(sector_buffer, sector_address, sector_payload_size))
+        {
+            status = FCB_ERROR_READ;
+            goto exit;
+        }
+
+        uint32_t match_header_offsets[FCB_MAX_EVENTS_IN_SECTOR];
+        uint32_t match_payload_offsets[FCB_MAX_EVENTS_IN_SECTOR];
+        uint32_t match_count = 0U;
+
+        uint32_t header_offset = 0U;
+        uint32_t payload_cursor = sector_payload_size;
+        uint32_t header_limit = sector_payload_size;
+
+        if (sector_is_open && sector_idx == current_idx)
+        {
+            header_limit = fc->info.header_offset;
+            if (header_limit > sector_payload_size)
+            {
+                header_limit = sector_payload_size;
+            }
+            if (fc->info.payload_offset <= sector_payload_size)
+            {
+                payload_cursor = fc->info.payload_offset;
+            }
+        }
+
+        while ((header_offset + sizeof(FCB_ASEL_header_t)) <= header_limit && header_offset < payload_cursor)
+        {
+            FCB_ASEL_header_t* event_header = (FCB_ASEL_header_t*)&sector_buffer[header_offset];
+
+            if (memcmp(event_header, &empty_header, sizeof(FCB_ASEL_header_t)) == 0)
+            {
+                break;
+            }
+
+            if (event_header->ID >= FCB_ASEL_EVENT_MAX ||
+                event_header->size > FCB_MAX_ASEL_EVENT_SIZE ||
+                event_header->size > payload_cursor)
+            {
+                status = FCB_ERROR_INVALID_HEADER;
+                goto exit;
+            }
+
+            payload_cursor -= event_header->size;
+
+            if (event_header->ID == ID)
+            {
+                if (event_header->size != event_size)
+                {
+                    status = FCB_ERROR_INVALID_HEADER;
+                    goto exit;
+                }
+
+                if (match_count < FCB_MAX_EVENTS_IN_SECTOR)
+                {
+                    match_header_offsets[match_count] = header_offset;
+                    match_payload_offsets[match_count] = payload_cursor;
+                    match_count++;
+                }
+            }
+
+            header_offset += sizeof(FCB_ASEL_header_t);
+        }
+
+        for (int32_t idx = (int32_t)match_count - 1; idx >= 0; --idx)
+        {
+            if (events_copied >= max_events || events_copied >= timestamps_capacity)
+            {
+                capacity_reached = true;
+                break;
+            }
+
+            uint32_t dst_offset = events_copied * event_size;
+            if (dst_offset + event_size > payload_buffer_size)
+            {
+                goto exit;
+            }
+
+            FCB_ASEL_header_t* event_header = (FCB_ASEL_header_t*)&sector_buffer[match_header_offsets[idx]];
+            timestamps[events_copied] = event_header->timestamp;
+            memcpy(&payload_buffer[dst_offset], &sector_buffer[match_payload_offsets[idx]], event_size);
+            events_copied++;
+        }
+
+        if (capacity_reached)
+        {
+            break;
+        }
+    }
+
+exit:
+    *p_num_of_events = events_copied;
+    if (status != FCB_OK)
+    {
+        FCB_error_handler(status);
+        return status;
+    }
+
+    return FCB_OK;
+}
+
 bool FCB_erase_all(FCB_context_t* fc)
 {
     FCB_VALIDATE_IS_INIT(fc);
@@ -602,158 +830,191 @@ bool FCB_restore_info_from_storage(FCB_context_t* fc)
     bool res = false;
     FCB_status_e status = FCB_OK;
 
-    // variables for finding the newest and olderst written sectors
-    uint32_t boundary_first = 0, boundary_last = 0, num_of_non_empty_sectors = 0;  
-    uint8_t  latest_max_sector_idx = 0, previous_sector_idx = 0;          
+    uint32_t boundary_first = 0U;
+    uint32_t boundary_last = 0U;
+    uint32_t num_of_non_empty_sectors = 0U;
+    uint8_t latest_max_sector_idx = 0U;
+    uint8_t previous_sector_idx = 0U;
     bool wrap_found = false;
     bool last_sector_is_opened = false;
 
-    // temp holder for the ram table
-    FCB_info_t temp_info; 
+    FCB_info_t temp_info;
     memset(&temp_info, 0, sizeof(temp_info));
     memset(temp_info.num_of_events_by_ID, 0xFF, sizeof(temp_info.num_of_events_by_ID));
     temp_info.payload_offset = fc->storage_params.sector_size - INFO_TOTAL_SIZE;
-    
-    // temp holder for the sector footer
-    FCB_info_sector_footer_t info_footer;
-    memset((uint8_t*)&info_footer, 0xFF, sizeof(info_footer));
 
-    // references buffer to check if the info footer is empty
+    FCB_info_sector_footer_t info_footer;
+    memset(&info_footer, 0xFF, sizeof(info_footer));
+
     uint8_t info_empty_buffer[INFO_TOTAL_SIZE];
     memset(info_empty_buffer, 0xFF, sizeof(info_empty_buffer));
 
-    // temp buffer to download the openFCB_MAX_SECTOR_SIZEed sector 
     uint8_t sector_buffer[FCB_MAX_SECTOR_SIZE];
-    
-    // references holder to check if the ASEL header is empty
     FCB_ASEL_header_t empty_event_header;
     memset(&empty_event_header, 0xFF, sizeof(empty_event_header));
 
-    for (uint32_t sector_cnt = 0; sector_cnt < fc->storage_params.total_number_of_sectors; sector_cnt++)
+    const uint32_t sector_payload_size = fc->storage_params.sector_size - INFO_TOTAL_SIZE;
+    const bool is_asel_instance = (fc->storage_params.instance_type == FCB_INSTANCE_TYPE_ASEL);
+
+    for (uint32_t sector_cnt = 0; sector_cnt < fc->storage_params.total_number_of_sectors; ++sector_cnt)
     {
-        // read the info footer
         uint32_t sector_address = fc->storage_params.intial_offset + (sector_cnt * fc->storage_params.sector_size);
         uint32_t footer_address = sector_address + fc->storage_params.sector_size - INFO_TOTAL_SIZE;
 
         res = fc->callbacks.read_from_device((uint8_t*)&info_footer, footer_address, INFO_TOTAL_SIZE);
-        if (!res) 
+        if (!res)
         {
             status = FCB_ERROR_READ;
             goto exit;
         }
-        
-        if(memcmp((uint8_t*)&info_footer, info_empty_buffer, INFO_TOTAL_SIZE) == 0)
+
+        if (memcmp((uint8_t*)&info_footer, info_empty_buffer, INFO_TOTAL_SIZE) == 0)
         {
-            break; // empty sector; break
+            break;
         }
 
-        res = fcb_validate_footer(&info_footer, fc->storage_params.instance_type);
-        if (!res) 
+        if (!fcb_validate_footer(&info_footer, fc->storage_params.instance_type))
         {
             status = FCB_ERROR_INVALID_FOOTER;
             goto exit;
         }
 
-        if(last_sector_is_opened == true)
+        bool sector_is_open = (info_footer.control_byte == FCB_CONTROL_BYTE_OPENED);
+
+        if (last_sector_is_opened)
         {
-            // if last_sector_is_opened we shall already exit the loop
-            // we have an opened sector after the empty one or after another opened one - something is wrong
             status = FCB_ERROR_RESTORATION_FAILED;
             goto exit;
         }
-        else if( info_footer.control_byte == FCB_CONTROL_BYTE_OPENED)
+
+        if (sector_is_open)
         {
-            /// this one supposed to be the last one
             last_sector_is_opened = true;
+            memset(temp_info.num_of_events_by_ID, 0xFF, sizeof(temp_info.num_of_events_by_ID));
         }
 
-        // Find the first, and the latest sector based on running counter
         uint8_t current_sector_idx = info_footer.sector_idx;
-        if (sector_cnt > 0 && !wrap_found) {
-            /* inline "+1 mod 256" check */
-            if ((uint8_t)(current_sector_idx - previous_sector_idx) != 1u) {
-                wrap_found = true;       /* wrap or discontinuity */
-                boundary_first = sector_cnt;        /* oldest is current */
-                boundary_last  = sector_cnt - 1u;   /* newest is previous */
-                latest_max_sector_idx         = previous_sector_idx;     /* newest counter at boundary */
-                /* keep scanning (no return), as requested */
+        if (sector_cnt > 0U && !wrap_found)
+        {
+            if ((uint8_t)(current_sector_idx - previous_sector_idx) != 1U)
+            {
+                wrap_found = true;
+                boundary_first = sector_cnt;
+                boundary_last = sector_cnt - 1U;
+                latest_max_sector_idx = previous_sector_idx;
             }
         }
         previous_sector_idx = current_sector_idx;
-        if (!wrap_found) 
+        if (!wrap_found)
         {
-            latest_max_sector_idx = current_sector_idx; /* after boundary, keep 'latest' frozen */
+            latest_max_sector_idx = current_sector_idx;
         }
-        num_of_non_empty_sectors++;     
- 
-    }
 
-    if (wrap_found) 
-    {
-        temp_info.oldest_sector_idx = boundary_first;
-        temp_info.current_sector_idx = boundary_last;
-        temp_info.running_sector_counter    = latest_max_sector_idx;
-    }
-    else 
-    {
-        /* partial fill (no wrap): [x, x+1, …, empty, empty] */
-        temp_info.oldest_sector_idx = 0;
-        temp_info.current_sector_idx = num_of_non_empty_sectors - 1u;
-        temp_info.running_sector_counter    = latest_max_sector_idx;
-    }
+        num_of_non_empty_sectors++;
 
+        if (!is_asel_instance)
+        {
+            continue;
+        }
 
-
-    if(last_sector_is_opened)
-    {
-        // we ended up with opened sector - need to restore its info and offsets 
-        uint32_t sector_address = fc->storage_params.intial_offset + (temp_info.current_sector_idx * fc->storage_params.sector_size);
-        // read the whole sector
-        res = fc->callbacks.read_from_device(sector_buffer, sector_address, fc->storage_params.sector_size - INFO_TOTAL_SIZE);
-        if (!res) 
+        res = fc->callbacks.read_from_device(sector_buffer, sector_address, sector_payload_size);
+        if (!res)
         {
             status = FCB_ERROR_READ;
             goto exit;
         }
 
-        // parse the sector to get the header and payload offsets, and the ID array, 
-        // while will actually end on brake, the condition is for the case of corrupted sector
+        uint32_t header_offset = 0U;
+        uint32_t payload_offset = sector_payload_size;
+        uint16_t events_in_sector = 0U;
 
-        while (temp_info.header_offset < temp_info.payload_offset)
+        while ((header_offset + sizeof(FCB_ASEL_header_t)) <= sector_payload_size &&
+               header_offset < payload_offset)
         {
-            if (temp_info.header_offset + sizeof(FCB_ASEL_header_t) > temp_info.payload_offset)
-            {
-                // Sector is actually full, but not closed for any reason. It will be closed on the next write.
-                break;
-            }
+            FCB_ASEL_header_t* event_header = (FCB_ASEL_header_t*)&sector_buffer[header_offset];
 
-            FCB_ASEL_header_t* event_header = (FCB_ASEL_header_t*)&sector_buffer[temp_info.header_offset];
-            
-            /// if there is no new event - stop the parsing
-            if(memcmp(event_header, &empty_event_header, sizeof(FCB_ASEL_header_t)) == 0)
+            if (memcmp(event_header, &empty_event_header, sizeof(FCB_ASEL_header_t)) == 0)
             {
                 break;
             }
 
+            if (event_header->ID >= FCB_ASEL_EVENT_MAX ||
+                event_header->size > FCB_MAX_ASEL_EVENT_SIZE ||
+                event_header->size > payload_offset)
+            {
+                status = FCB_ERROR_INVALID_HEADER;
+                goto exit;
+            }
 
-            temp_info.header_offset += sizeof(FCB_ASEL_header_t);
-            temp_info.payload_offset -= event_header->size; 
-            temp_info.num_of_events_in_sector++;
-            fcb_add_event_bit_to_the_cache(event_header->ID, &temp_info.num_of_events_by_ID[0], sizeof(temp_info.num_of_events_by_ID));
+            payload_offset -= event_header->size;
+
+            fcb_record_asel_event_meta(temp_info.asel_event_table,
+                                       event_header->ID,
+                                       event_header->timestamp);
+
+            if (sector_is_open)
+            {
+                events_in_sector++;
+                fcb_add_event_bit_to_the_cache(event_header->ID,
+                                               &temp_info.num_of_events_by_ID[0],
+                                               sizeof(temp_info.num_of_events_by_ID));
+            }
+
+            header_offset += sizeof(FCB_ASEL_header_t);
         }
 
-        memcpy((uint8_t*)&fc->info, (uint8_t*)&temp_info, sizeof(FCB_info_t));
+        if (sector_is_open)
+        {
+            temp_info.header_offset = header_offset;
+            temp_info.payload_offset = payload_offset;
+            temp_info.num_of_events_in_sector = events_in_sector;
+        }
+    }
+
+    if (wrap_found)
+    {
+        temp_info.oldest_sector_idx = boundary_first;
+        temp_info.current_sector_idx = boundary_last;
+        temp_info.running_sector_counter = latest_max_sector_idx;
+    }
+    else if (num_of_non_empty_sectors > 0U)
+    {
+        temp_info.oldest_sector_idx = 0U;
+        temp_info.current_sector_idx = num_of_non_empty_sectors - 1U;
+        temp_info.running_sector_counter = latest_max_sector_idx;
+    }
+    else
+    {
+        temp_info.oldest_sector_idx = 0U;
+        temp_info.current_sector_idx = 0U;
+        temp_info.running_sector_counter = 0U;
+    }
+
+    if (last_sector_is_opened)
+    {
+        memcpy(&fc->info, &temp_info, sizeof(FCB_info_t));
         res = true;
     }
     else
     {
-        // we ended up with all closed sectors - need to move to the next one for writing
-        temp_info.current_sector_idx = (temp_info.current_sector_idx + 1U) % fc->storage_params.total_number_of_sectors;
-        temp_info.running_sector_counter++; 
-        temp_info.header_offset = 0;
+        if (num_of_non_empty_sectors > 0U)
+        {
+            temp_info.current_sector_idx =
+                (temp_info.current_sector_idx + 1U) % fc->storage_params.total_number_of_sectors;
+            temp_info.running_sector_counter++;
+        }
+        else
+        {
+            temp_info.current_sector_idx = 0U;
+            temp_info.running_sector_counter = 0U;
+        }
+
+        temp_info.header_offset = 0U;
         temp_info.payload_offset = fc->storage_params.sector_size - INFO_TOTAL_SIZE;
-        temp_info.num_of_events_in_sector = 0;
-        memcpy((uint8_t*)&fc->info, (uint8_t*)&temp_info, sizeof(FCB_info_t));
+        temp_info.num_of_events_in_sector = 0U;
+        memset(temp_info.num_of_events_by_ID, 0xFF, sizeof(temp_info.num_of_events_by_ID));
+
+        memcpy(&fc->info, &temp_info, sizeof(FCB_info_t));
 
         res = fcb_open_new_sector(fc);
         if (!res)
@@ -762,17 +1023,15 @@ bool FCB_restore_info_from_storage(FCB_context_t* fc)
             goto exit;
         }
         res = true;
-        // ID array is already erased
     }
 
-
-    exit:
-        if (!res)
-        {
-            fc->last_error = status;
-            FCB_error_handler(status);
-            return false;
-        }
-        fc->last_error = FCB_OK;
-        return true;
+exit:
+    if (!res)
+    {
+        fc->last_error = status;
+        FCB_error_handler(status);
+        return false;
+    }
+    fc->last_error = FCB_OK;
+    return true;
 }

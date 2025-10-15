@@ -105,6 +105,12 @@ typedef struct
 
 typedef struct
 {
+    uint32_t num_of_events;
+    uint32_t latest_timestamp;
+} FCB_asel_event_meta_t;
+
+typedef struct
+{
     FCB_cb_read_from_device       read_from_device;
     FCB_cb_write_to_device        write_to_device;
     FCB_cb_erase_sector_on_device erase_sector_on_device;
@@ -124,6 +130,8 @@ typedef struct
     // info about the whole storage
      
     uint8_t  running_sector_counter;
+
+    FCB_asel_event_meta_t asel_event_table[FCB_ASEL_EVENT_MAX];
 
 } FCB_info_t;
 
@@ -153,14 +161,13 @@ FCB_status_e FCB_get_number_of_events_by_ID(FCB_context_t* fc, uint8_t ID, bool 
 
 FCB_status_e FCB_get_last_events(FCB_context_t* fc,
                                  uint8_t ID,
+                                 uint32_t event_size,
                                  uint32_t max_events,
                                  uint32_t* timestamps,
                                  uint32_t timestamps_capacity,
                                  uint8_t* payload_buffer,
                                  uint32_t payload_buffer_size,
                                  uint32_t* p_num_of_events);
-
-FCB_status_e FCB_get_ASEL_num_of_events_by_ID(FCB_context_t* fc, uint8_t ID, uint32_t p_num_of_events);
 
 FCB_status_e FCB_get_ASEL_num_of_events_total(FCB_context_t* fc, uint8_t ID, uint32_t p_num_of_events);
 
