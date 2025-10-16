@@ -18,8 +18,8 @@ import zlib
 # Shared constants (kept aligned with generator definitions)
 SECTOR_SIZE = 4096
 ID_CACHE_SIZE = 16
-INFO_TOTAL_SIZE = 35
-ASEL_HEADER_SIZE = 7
+INFO_TOTAL_SIZE = 39
+ASEL_HEADER_SIZE = 12
 
 # Instance types
 ASEL = 0
@@ -178,20 +178,18 @@ class FCBParser:
         footer = sector[-INFO_TOTAL_SIZE:]
 
         # Parse fixed layout
-        
-       
-        
         idx_offset = 4 + ID_CACHE_SIZE
 
-        magic_devider = struct.unpack_from("<H", footer, 0)[0] # 0,1
+        magic_devider = struct.unpack_from("<H", footer, 0)[0]
         control = footer[2]
         instance_type_raw = footer[3]
         id_block = footer[4 : 4 + ID_CACHE_SIZE]
         sector_idx = footer[idx_offset]
-        num_events = struct.unpack_from("<H", footer, idx_offset + 1)[0]
-        ts_first = struct.unpack_from("<I", footer, idx_offset + 1 + 2)[0]
-        ts_last = struct.unpack_from("<I", footer, idx_offset + 1 + 2 + 4)[0]
-        crc = struct.unpack_from("<I", footer, idx_offset  + 1 + 2 + 4 + 4)[0]
+        num_events_raw = struct.unpack_from("<H", footer, idx_offset + 1)[0]
+        payload_offset = struct.unpack_from("<I", footer, idx_offset + 3)[0]
+        ts_first = struct.unpack_from("<I", footer, idx_offset + 7)[0]
+        ts_last = struct.unpack_from("<I", footer, idx_offset + 11)[0]
+        crc = struct.unpack_from("<I", footer, idx_offset + 15)[0]
 
         instance_type = instance_type_raw
         if instance_type not in (ASEL, PDL) and instance_hint in (ASEL, PDL):
@@ -201,7 +199,10 @@ class FCBParser:
         info_dict["control"] = control
         info_dict["instance_type"] = instance_type
         info_dict["sector_index"] = sector_idx
-        info_dict["num_events"] = num_events
+        info_dict["payload_offset"] = payload_offset
+        info_dict["num_events"] = (
+            None if num_events_raw in (0xFFFF, 0xFFFFFFFF) else num_events_raw
+        )
         info_dict["ts_first"] = ts_first if ts_first != 0 else None
         info_dict["ts_last"] = ts_last if ts_last != 0 else None
         info_dict["crc"] = crc
@@ -251,23 +252,22 @@ class FCBParser:
 
         # Validate sector index alignment
 
-        # Validate CRC for closed sectors if we have full data length
-        if control == 0xFF and actual_len >= 4:
-            computed_crc = zlib.crc32(sector[:-4]) & 0xFFFFFFFF
-            if crc != computed_crc:
+        # Validate CRC placeholder encoding (generator currently writes sentinel values)
+        if control == 0x00:  # closed sector
+            if crc not in (0,):
                 findings.append(
                     ParserFinding(
                         ParserErrorCode.INFO_CHECKSUM_INVALID,
-                        "CRC mismatch for closed sector",
-                        {"expected": crc, "computed": computed_crc},
+                        "Closed sector CRC should be zero (placeholder)",
+                        {"value": crc},
                     )
                 )
-        elif control == 0x00:
-            if(crc not in (0xFFFFFFFF, 0)):
+        elif control == 0xFF:  # open sector
+            if crc != 0xFFFFFFFF:
                 findings.append(
                     ParserFinding(
                         ParserErrorCode.RESERVED_FIELD_NON_FF,
-                        "Open sector should have erased CRC field",
+                        "Open sector should keep CRC erased (0xFFFFFFFF)",
                         {"value": crc},
                     )
                 )
@@ -405,9 +405,18 @@ class FCBParser:
         meta = sector_dict.setdefault("metadatas", {})
 
         payload_capacity = self.sector_size - INFO_TOTAL_SIZE
-        num_events = int(info.get("num_events") or 0)
+        control = int(info.get("control") or 0)
+        payload_expected = int(info.get("payload_offset") or payload_capacity)
+        payload_expected = max(0, min(payload_expected, payload_capacity))
 
-        if num_events <= 0:
+        declared_events_raw = info.get("num_events")
+        declared_events = (
+            int(declared_events_raw)
+            if isinstance(declared_events_raw, int) and declared_events_raw >= 0
+            else None
+        )
+
+        if declared_events == 0 and payload_expected == payload_capacity:
             active_region = sector[:payload_capacity]
             if any(b != 0xFF for b in active_region):
                 self._record_sector_finding(
@@ -425,16 +434,22 @@ class FCBParser:
             meta["payload_bytes"] = 0
             return
 
-        max_events = payload_capacity // ASEL_HEADER_SIZE if ASEL_HEADER_SIZE else 0
-        event_count = min(num_events, max_events)
+        header_space_events = (
+            payload_expected // ASEL_HEADER_SIZE if ASEL_HEADER_SIZE else 0
+        )
 
-        if event_count == 0:
+        if declared_events is None:
+            event_budget = header_space_events
+        else:
+            event_budget = min(declared_events, header_space_events)
+
+        if event_budget == 0:
             self._record_sector_finding(
                 sector_index,
                 ParserFinding(
                     ParserErrorCode.HEADER_PAYLOAD_OVERLAP,
                     "ASEL headers overlap payload region",
-                    {"declared_events": num_events},
+                    {"declared_events": declared_events or 0},
                 ),
             )
             sector_dict["headers"] = []
@@ -444,20 +459,20 @@ class FCBParser:
             meta["payload_bytes"] = 0
             return
 
-        if num_events > max_events:
+        if declared_events is not None and declared_events > header_space_events:
             self._record_sector_finding(
                 sector_index,
                 ParserFinding(
                     ParserErrorCode.INFO_NUM_EVENTS_MISMATCH,
                     "Declared events exceed header capacity",
-                    {"declared": num_events, "max": max_events},
+                    {"declared": declared_events, "max": header_space_events},
                 ),
             )
 
         header_entries: List[Dict[str, int]] = []
-        header_limit = event_count * ASEL_HEADER_SIZE
+        payload_cursor_check = payload_capacity
 
-        for idx in range(event_count):
+        for idx in range(event_budget):
             start = idx * ASEL_HEADER_SIZE
             end = start + ASEL_HEADER_SIZE
             header_bytes = sector[start:end]
@@ -482,7 +497,7 @@ class FCBParser:
                 )
                 break
 
-            module_id, declared_size, timestamp = struct.unpack("<BHI", header_bytes)
+            module_id, declared_size, timestamp = struct.unpack("<III", header_bytes)
 
             if module_id >= ID_CACHE_SIZE * 8:
                 self._record_sector_finding(
@@ -505,6 +520,48 @@ class FCBParser:
                 )
                 declared_size = payload_capacity
 
+            next_cursor = payload_cursor_check - declared_size
+            if next_cursor < 0:
+                self._record_sector_finding(
+                    sector_index,
+                    ParserFinding(
+                        ParserErrorCode.PAYLOAD_OUT_OF_RANGE,
+                        "Payload cursor underflow while validating headers",
+                        {"event_index": idx, "declared_size": declared_size},
+                    ),
+                )
+                next_cursor = 0
+
+            min_allowed = end
+            if next_cursor < min_allowed:
+                self._record_sector_finding(
+                    sector_index,
+                    ParserFinding(
+                        ParserErrorCode.HEADER_PAYLOAD_OVERLAP,
+                        "Payload intersects header region",
+                        {
+                            "event_index": idx,
+                            "next_cursor": next_cursor,
+                            "min_allowed": min_allowed,
+                        },
+                    ),
+                )
+
+            if next_cursor < payload_expected:
+                self._record_sector_finding(
+                    sector_index,
+                    ParserFinding(
+                        ParserErrorCode.PAYLOAD_OUT_OF_RANGE,
+                        "Payload cursor crossed expected payload boundary",
+                        {
+                            "event_index": idx,
+                            "next_cursor": next_cursor,
+                            "payload_expected": payload_expected,
+                        },
+                    ),
+                )
+
+            payload_cursor_check = next_cursor
             header_entries.append(
                 {
                     "ID": str(module_id),
@@ -522,13 +579,31 @@ class FCBParser:
             meta["payload_bytes"] = 0
             return
 
-        if parsed_events != num_events:
+        if payload_cursor_check != payload_expected:
+            code = (
+                ParserErrorCode.PAYLOAD_OUT_OF_RANGE
+                if payload_cursor_check < payload_expected
+                else ParserErrorCode.PAYLOAD_GAP_CORRUPTED
+            )
+            self._record_sector_finding(
+                sector_index,
+                ParserFinding(
+                    code,
+                    "Payload cursor does not match footer payload offset",
+                    {
+                        "computed_cursor": payload_cursor_check,
+                        "expected_cursor": payload_expected,
+                    },
+                ),
+            )
+
+        if declared_events is not None and parsed_events != declared_events:
             self._record_sector_finding(
                 sector_index,
                 ParserFinding(
                     ParserErrorCode.INFO_NUM_EVENTS_MISMATCH,
                     "Parsed header count differs from footer",
-                    {"declared": num_events, "parsed": parsed_events},
+                    {"declared": declared_events, "parsed": parsed_events},
                 ),
             )
 

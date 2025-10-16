@@ -1,6 +1,8 @@
 {
   "ceedlingExplorer.debugConfiguration": "Ceedling Debug",
   "files.associations": {
-    "stdbool.h": "c"
+    "stdbool.h": "c",
+    "ut_asserts.h": "c",
+    "stddef.h": "c"
   }
 }

@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <stdbool.h>
 
+#include "testing_stabs.h"
+
 typedef struct {
     uint8_t  id;
     uint8_t  size;      // payload length (0..255)
@@ -87,42 +89,63 @@ int parse_asel_events_from_file(const char* path,
     return 0;
 }
 
-// int send_asel_events(const ASEL_Event* events, size_t count, int stop_on_error)
+
+// void load_events_to_ram()
 // {
-//     if (!events && count) return -1;
-
-//     size_t sent = 0;
-//     for (size_t i = 0; i < count; ++i) {
-//         const uint8_t id   = events[i].id;
-//         const uint32_t len = (uint32_t)events[i].size; // widen to API type
-//         uint8_t* data      = events[i].payload;        // may be NULL when len==0
-
-//         int rc = _write_event(id, data, len);
-//         if (rc != 0) {
-//             if (stop_on_error) return rc;  // propagate first error
-//         } else {
-//             sent++;
-//         }
+//     int rc = parse_asel_events_from_file("events_to_upload.bin", &events, &count);
+//     if (rc != 0) {
+//         ASSERT_FAIL();
 //     }
-//     // If we didn't stop on error, return how many were sent
-//     return stop_on_error ? 0 : (int)sent;
+//       rc = send_asel_events(events, count, /*stop_on_error=*/1);
+
 // }
-
-void load_events_to_ram()
-{
-    int rc = parse_asel_events_from_file("events_to_upload.bin", &events, &count);
-    if (rc != 0) {
-        ASSERT_FAIL();
-    }
-      rc = send_asel_events(events, count, /*stop_on_error=*/1);
-
-}
 
 static uint8_t  *g_mem        = NULL;  // contiguous fake flash
 static uint8_t **g_sector     = NULL;  // sector pointers
 static uint32_t    g_num_sectors = 0;
 static uint32_t    g_sector_size = 0;
 static uint32_t    g_total_size  = 0;
+
+
+// static volatile uint8_t g_assert_flags[UT_ASSERT_COUNT] = {0};
+// static inline void ut_flag_raise(ut_assert_id_t id) { g_assert_flags[id] = 1; }
+
+// void ut_assert_reset_all(void) {
+//     for (int i = 0; i < (int)UT_ASSERT_COUNT; ++i) g_assert_flags[i] = 0;
+// }
+
+// bool ut_assert_raised_id(ut_assert_id_t id) {
+//     return (id >= 0 && id < UT_ASSERT_COUNT) ? (g_assert_flags[id] != 0) : false;
+// }
+
+// /* ---- Strong (non-weak) overrides ----
+//    These will replace the weak defaults you placed near the macros. */
+
+// void ut_on_assert_fail(bool condition) {
+//     (void)condition;                 // ASSERT_FAIL() always triggers this
+//     ut_flag_raise(UT_ASSERT_FAIL);
+// }
+
+// void ut_assert_true(bool condition) {
+//     if (!condition) ut_flag_raise(UT_ASSERT_TRUE);
+// }
+
+// void ut_assert_false(bool condition) {
+//     if ( condition) ut_flag_raise(UT_ASSERT_FALSE);
+// }
+
+// void ut_assert_equal(int expected, int actual) {
+//     if (expected != actual) ut_flag_raise(UT_ASSERT_EQUAL);
+// }
+
+// void ut_assert_not_null(const void *ptr) {
+//     if (ptr == NULL) ut_flag_raise(UT_ASSERT_NOT_NULL);
+// }
+
+// void ut_assert_null(const void *ptr) {
+//     if (ptr != NULL) ut_flag_raise(UT_ASSERT_NULL);
+// }
+
 
 static inline bool is_inited(void) {
     return (g_mem != NULL) && (g_sector != NULL) &&
@@ -235,3 +258,7 @@ bool fake_flash_erase(uint32_t offset, uint32_t size)
     return true;
 }
 
+void fake_flash_erase_all()
+{
+    memset(g_mem, 0xFF, g_total_size);
+}
