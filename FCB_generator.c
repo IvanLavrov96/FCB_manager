@@ -2,6 +2,11 @@
 
 #include <string.h>
 
+#ifdef TEST
+#include <stdio.h>
+#endif
+
+#include "ut_asserts.h"
 
 
 
@@ -16,6 +21,7 @@
     } while (0)
 
 
+static bool fcb_restore_asel_info_from_storage(FCB_context_t* fc);
 
 static void fcb_error_handler(FCB_status_e status)
 {
@@ -242,6 +248,16 @@ static bool fcb_close_full_sector(FCB_context_t* fc)
     return fcb_write_sector_info(fc, true);
 }
 
+bool FCB_restore_info_from_storage(FCB_context_t* fc)
+{
+    ASSERT_NOT_NULL(fc);
+    if (fc->storage_params.instance_type == FCB_INSTANCE_TYPE_ASEL)
+    {
+        return fcb_restore_asel_info_from_storage(fc);
+    }
+    fcb_error_handler(FCB_ERROR_NOT_SUPPORTED);
+    return false;
+}
 
 bool FCB_write_ASEL_event(FCB_context_t* fc, uint8_t event_id, uint32_t payload_size, const uint8_t* payload)
 {
@@ -558,10 +574,10 @@ bool FCB_get_last_N_events_with_TS_by_ID(FCB_context_t* fc,
         }
 
         /// go over the events from the newest to the oldest and copy them out
-        while (header_offset >= 0 || num_of_revealed_events != target_num_of_events)
+        while (header_offset > 0 && num_of_revealed_events != target_num_of_events)
         {
             FCB_ASEL_header_t* event_header = (FCB_ASEL_header_t*)&sector_buffer[header_offset];
-            uint32_t* p_corresponding_payload = &sector_buffer[payload_offset];
+            uint8_t* p_corresponding_payload = &sector_buffer[payload_offset];
 
             /// case of broken header
             if (event_header->ID >= FCB_ASEL_EVENT_MAX ||
@@ -585,7 +601,7 @@ bool FCB_get_last_N_events_with_TS_by_ID(FCB_context_t* fc,
                 /// copy the payload
                 if(event_size != 0)
                 {
-                    memcpy(&payload_buffer[num_of_revealed_events * event_size],&sector_buffer[payload_offset],event_size);
+                    memcpy(&payload_buffer[num_of_revealed_events * event_size],p_corresponding_payload,event_size);
                 }
                 num_of_revealed_events++;
 
@@ -687,7 +703,6 @@ bool FCB_init(FCB_context_t* fc)
     return true;
 }
 
-
 static bool fcb_restore_asel_info_from_storage(FCB_context_t* fc)
 {
     bool res = false;
@@ -700,6 +715,9 @@ static bool fcb_restore_asel_info_from_storage(FCB_context_t* fc)
     uint8_t previous_sector_idx = 0;
     bool wrap_found = false;
     bool last_sector_is_opened = false;
+    bool open_sector_found = false;
+    uint32_t open_sector_physical_idx = 0;
+    uint8_t open_sector_counter = 0;
 
     FCB_info_t temp_info;
     memset(&temp_info, 0, sizeof(temp_info));
@@ -752,8 +770,11 @@ static bool fcb_restore_asel_info_from_storage(FCB_context_t* fc)
             break;
         }
 
+        uint8_t current_sector_idx = info_footer->sector_idx;
+        bool sector_is_opened = (info_footer->control_byte == FCB_CONTROL_BYTE_OPENED);
+
         /// check if it is the last, opened sector
-        if (info_footer->control_byte == FCB_CONTROL_BYTE_OPENED)
+        if (sector_is_opened)
         {
             if(last_sector_is_opened) /// two opened sectors in a row - something is wrong
             {
@@ -761,10 +782,12 @@ static bool fcb_restore_asel_info_from_storage(FCB_context_t* fc)
                 break;
             }
             last_sector_is_opened = true;
+            open_sector_found = true;
+            open_sector_physical_idx = sector_cnt;
+            open_sector_counter = current_sector_idx;
         }
 
         /// calculate what is the newest and the oldest written sectors (is a bit complicated since we can get uint8_t wrap overflow  which is legit)
-        uint8_t current_sector_idx = info_footer->sector_idx;
         if (sector_cnt > 0 && !wrap_found)
         {
             if ((uint8_t)(current_sector_idx - previous_sector_idx) != 1)
@@ -812,7 +835,7 @@ static bool fcb_restore_asel_info_from_storage(FCB_context_t* fc)
             }
     
             /// update the event counter cache
-            if (last_sector_is_opened)
+            if (sector_is_opened)
             {
                 events_in_sector++;
                 fcb_add_event_bit_to_the_cache(event_header->ID,
@@ -826,7 +849,7 @@ static bool fcb_restore_asel_info_from_storage(FCB_context_t* fc)
 
         }
 
-        if (last_sector_is_opened)
+        if (sector_is_opened)
         {
             temp_info.header_offset = header_offset;
             temp_info.payload_offset = payload_offset;
@@ -902,6 +925,17 @@ static bool fcb_restore_asel_info_from_storage(FCB_context_t* fc)
         res = true;
     }
 
+#ifdef TEST
+    {
+        uint32_t debug_total = 0;
+        for (uint32_t i = 0; i < FCB_ASEL_EVENT_MAX; ++i)
+        {
+            debug_total += temp_info.asel_event_table[i].num_of_events;
+        }
+        printf("restore debug: total_events=%u open_found=%d\n", (unsigned)debug_total, last_sector_is_opened ? 1 : 0);
+    }
+#endif
+
     
 
 exit:
@@ -913,15 +947,4 @@ exit:
     
 }
 
-bool FCB_restore_info_from_storage(FCB_context_t* fc)
-{
-    ASSERT_NOT_NULL(fc);
 
-    if (fc->storage_params.instance_type == FCB_INSTANCE_TYPE_ASEL)
-    {
-        return fcb_restore_asel_info_from_storage(fc);
-    }
-
-    fcb_error_handler(FCB_ERROR_NOT_SUPPORTED);
-    return false;
-}

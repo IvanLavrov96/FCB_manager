@@ -81,7 +81,7 @@ typedef struct
 
 typedef struct
 {
-    FCB_ASEL_event_id_e ID;
+    FCB_PDL_event_id_e  ID;
     uint32_t            size;
     uint16_t            tbr;
 } FCB_PDL_header_t;
@@ -153,8 +153,6 @@ typedef struct
 #pragma pack(pop)
 
 bool FCB_init(FCB_context_t* fc);
-
-bool FCB_restore_info_from_storage(FCB_context_t* fc);
 
 bool FCB_erase_all(FCB_context_t* fc);
 
